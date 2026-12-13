@@ -303,6 +303,19 @@ cmd_start() {
       ;;
   esac
 
+  # Router mode is now driven by deploy/start-router.sh (the default mode).
+  # Keep this wrapper as a compatibility alias so there is only one place
+  # with router flags.
+  if [ "$model" = "router" ]; then
+    local router_script="$ROOT/deploy/start-router.sh"
+    if [ ! -f "$router_script" ]; then
+      echo "Router script not found: $router_script" >&2
+      exit 1
+    fi
+    LLAMA_IMAGE="$IMAGE" LLAMA_DIR="$ROOT" bash "$router_script"
+    return $?
+  fi
+
   local config_file="$CONFIG_DIR/${MODEL_CONFIG[$model]}"
   local container="${MODEL_CONTAINER[$model]}"
   local port="${MODEL_PORT[$model]}"

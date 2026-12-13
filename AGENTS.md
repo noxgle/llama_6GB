@@ -153,14 +153,19 @@ curl -s http://192.168.200.38:8089/health
 /opt/llama/llama.sh status           # list running
 ```
 
-### Router mode (experimental)
-`/opt/llama/llama.sh start router` — loads models from `configs/router-preset.ini`. Switch via `POST /models/load {"model": "qwen-q4"}`. VRAM leak between swaps on 6 GB: `docker restart llama-router` sometimes needed.
+### Router mode (default since 2026-12-13)
+
+`deploy/start-router.sh` is the single source of router flags (mirrors `llama_16GB`): `--models-preset /router.ini --models-max 1 --models-memory-margin 512 --host ... --alias router --jinja --threads-http 2 --fit off --metrics`. **No global `--load-mode`** — each preset sets its own (`mmap` for Qwen4, `mlock` for Qwen3.6). `install-llama.sh` starts the router by default; single-model compose is the fallback. `llama.sh start router` is a compatibility alias delegating to the script.
+
+Presets live in `configs/router.ini` (`qwen4-iq3s`, `qwen-q4`, `qwen-q5`); `configs/router-preset.ini` is legacy. Env overrides: `LLAMA_IMAGE`, `LLAMA_DIR`, `LLAMA_PORT`, `LLAMA_ROUTER_CONTAINER`, `LLAMA_MODELS_MAX`, `LLAMA_MODELS_DIR`, `LLAMA_PRESET`. For Qwen4 use `LLAMA_IMAGE=ghcr.io/noxgle/llama-server:qwen4-b13186-v1` and `LLAMA_MODELS_DIR` pointing at the directory containing `models/qwen4/`.
+
+`--with-systemd` installs `deploy/systemd/llama-router.service` (Type=oneshot, `Conflicts=llama@.service`, image captured at install time). On 6 GB keep `--models-max 1`; a VRAM leak on model swaps may require `docker restart llama-router`.
 
 ## Build
 - Source: `ggml-org/llama.cpp.git`, pinned by `LLAMA_REF` (default `b10665`).
 - `-DGGML_CUDA_NCCL=OFF` — single GPU, no libnccl.so.2 dependency.
 - **Image:** `ghcr.io/noxgle/llama-server:b10665` (public, no auth to pull). The locally built .19 image uses `GGML_NATIVE=ON`; GHCR images use `OFF`.
-- CI/CD: `.github/workflows/build.yml` — push to `master` or tag `b*` / `stable*`. A stable tag such as `stable-b10665-v1` builds its embedded b-tag. Self-hosted runner via `SELF_HOSTED_RUNNER=self-hosted` repo variable.
+- CI/CD: `.github/workflows/build.yml` — push to `master` or tag `b*` / `stable*` / `qwen4-*` (`qwen4-b13186-v1` builds b13186 with `GGML_CUDA_ARCH=86`). A stable tag such as `stable-b12167-v1` builds its embedded b-tag. Self-hosted runner via `SELF_HOSTED_RUNNER=self-hosted` repo variable.
 - **Build flags:** Dockerfile uses `ARG LLAMA_NATIVE=OFF` (configurable). CI pulls pre-built image (LLAMA_NATIVE=OFF, no AVX2 in generated code, relies on GGML runtime dispatch). `install-llama.sh --build-local` passes `LLAMA_NATIVE=ON` → `-march=native` on target CPU. **Do NOT use `-DCMAKE_CXX_FLAGS="-march=x86-64-v3"`** — causes SIGILL on Ryzen 5600X despite CPU feature support (root cause unclear).
 - Do not modify `Dockerfile` unless explicitly asked.
 

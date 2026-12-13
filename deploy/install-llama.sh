@@ -41,23 +41,24 @@ set -euo pipefail
 # ==================================================================
 MODEL="${1:-}"
 BUILD_LOCAL=false
+WITH_SYSTEMD=false
 
-case "${2:-}" in
-  --build-local) BUILD_LOCAL=true ;;
-  "")
-    # No second argument — use default (pull from GHCR)
-    ;;
-  *)
-    echo "Unknown option: $2" >&2
-    exit 1
-    ;;
-esac
+for arg in "${@:2}"; do
+  case "$arg" in
+    --build-local)  BUILD_LOCAL=true ;;
+    --with-systemd) WITH_SYSTEMD=true ;;
+    *)
+      echo "Unknown option: $arg" >&2
+      exit 1
+      ;;
+  esac
+done
 
 # Overridable via environment
 REPO_URL="${LLAMA_REPO:-https://github.com/noxgle/llama_6GB.git}"
 INSTALL_DIR="${LLAMA_DIR:-/opt/llama}"
 LLAMA_IMAGE_EXPLICIT="${LLAMA_IMAGE:+1}"
-LLAMA_IMAGE="${LLAMA_IMAGE:-ghcr.io/noxgle/llama-server:b10665}"
+LLAMA_IMAGE="${LLAMA_IMAGE:-ghcr.io/noxgle/llama-server:stable-b12167-v1}"
 
 # Model validation
 case "$MODEL" in
@@ -72,6 +73,7 @@ with the selected model, configured for autostart on port 8089.
 Options:
   --build-local    Build Docker image locally instead of pulling from GHCR
                    (takes 30-90 min but uses -march=native for best CPU perf)
+  --with-systemd   Install and enable llama-router.service (default mode)
 
 Examples:
   bash $(basename "$0") qwen              # Qwen3.6 Q4_K_M (pull from GHCR)
@@ -79,6 +81,7 @@ Examples:
   bash $(basename "$0") gemma4            # Gemma4 26B (alternative)
   bash $(basename "$0") qwen-q5           # Qwen3.6 Q5_K_M (higher quality)
   bash $(basename "$0") qwen4             # Qwen4 35B-A3B IQ3_S (b13186/sm_86)
+  bash $(basename "$0") qwen4 --with-systemd
 EOF
     exit 1
     ;;
@@ -274,10 +277,18 @@ info "Directory $INSTALL_DIR/models ready"
 heading "Step 6/10 — Obtain llama-server image"
 
 if [ "$BUILD_LOCAL" = true ]; then
-  info "Building from Dockerfile (LLAMA_REF=b10665, GGML_NATIVE=ON)..."
+  # Qwen4 needs b13186+ and sm_86 kernels; legacy profiles stay on b12167.
+  BUILD_REF="b12167"
+  BUILD_ARCH=""
+  if [ "$MODEL" = "qwen4" ]; then
+    BUILD_REF="b13186"
+    BUILD_ARCH="86"
+  fi
+  info "Building from Dockerfile (LLAMA_REF=$BUILD_REF, GGML_NATIVE=ON${BUILD_ARCH:+, GGML_CUDA_ARCH=$BUILD_ARCH})..."
   info "This will take 30-90 min depending on CPU."
   cd "$INSTALL_DIR"
-  if LLAMA_REF=b10665 LLAMA_NATIVE=ON docker compose build 2>&1; then
+  if LLAMA_REF="$BUILD_REF" LLAMA_NATIVE=ON GGML_CUDA_ARCH="$BUILD_ARCH" \
+     LLAMA_IMAGE="$LLAMA_IMAGE" docker compose build 2>&1; then
     info "Local build complete"
   else
     die "Local build failed — check Docker build logs"
@@ -448,25 +459,28 @@ case "$MODEL" in
 esac
 
 # ==================================================================
-# 10. Start the model
+# 10. Start the router (default mode)
 # ==================================================================
-heading "Step 10/10 — Starting $MODEL server"
+heading "Step 10/10 — Starting router (default mode)"
 
 cd "$INSTALL_DIR"
-docker compose up -d 2>&1 | grep -v "WARNING\|already exists"
+bash "$INSTALL_DIR/deploy/start-router.sh"
 
-info "Waiting for server to become ready (model load may take 2-5 min)..."
-for i in $(seq 1 60); do
-  if curl -sf http://localhost:8089/health 2>/dev/null | grep -q '"ok"'; then
-    echo ""
-    info "Server READY"
-    break
+# Optional systemd unit — same pattern as llama_16GB.
+if [ "$WITH_SYSTEMD" = true ]; then
+  UNIT=/etc/systemd/system/llama-router.service
+  cp "$INSTALL_DIR/deploy/systemd/llama-router.service" "$UNIT"
+  sed -i "s|^Environment=LLAMA_IMAGE=.*|Environment=LLAMA_IMAGE=$LLAMA_IMAGE|" "$UNIT"
+  if [ -n "${LLAMA_MODELS_DIR:-}" ]; then
+    sed -i "/^Environment=LLAMA_DIR=/a Environment=LLAMA_MODELS_DIR=$LLAMA_MODELS_DIR" "$UNIT"
   fi
-  if [ $((i % 6)) -eq 0 ]; then
-    echo "  still loading (${i}s)..."
+  if [ -n "${LLAMA_MODELS_MAX:-}" ]; then
+    sed -i "/^Environment=LLAMA_DIR=/a Environment=LLAMA_MODELS_MAX=$LLAMA_MODELS_MAX" "$UNIT"
   fi
-  sleep 5
-done
+  systemctl daemon-reload
+  systemctl enable --now llama-router.service
+  info "systemd unit enabled: llama-router.service"
+fi
 
 # ==================================================================
 # Summary
@@ -480,10 +494,11 @@ info "Image:     $LLAMA_IMAGE"
 info "Build:     $([ "$BUILD_LOCAL" = true ] && echo "local (-march=native)" || echo "pre-built (GHCR)")"
 info "Directory: $INSTALL_DIR"
 echo ""
-info "Manage:"
-info "  docker compose down && docker compose up -d   (restart)"
-info "  docker compose logs -f                        (logs)"
-info "  cd $INSTALL_DIR && docker compose ...         (from install dir)"
+info "Manage (router is the default mode):"
+info "  bash $INSTALL_DIR/deploy/start-router.sh      (start / resume)"
+info "  docker logs -f llama-router                   (logs)"
+info "  curl localhost:8089/models                    (list presets)"
+info "  single-model fallback: docker compose up -d   (stop router first)"
 echo ""
 info "Health check:"
 info "  curl http://localhost:8089/health"

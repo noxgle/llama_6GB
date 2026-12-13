@@ -16,6 +16,7 @@ Three production models run in parallel on separate RTX A2000 machines, serving 
 - [Quick Start](#quick-start)
 - [Configuration](#configuration)
 - [Qwen4 35B-A3B on 6 GB](#qwen4-35b-a3b-on-6-gb)
+- [Router mode (default)](#router-mode-default)
 - [Operations](#operations)
 - [Project Structure](#project-structure)
 - [CI/CD](#cicd)
@@ -33,7 +34,7 @@ Three production models run in parallel on separate RTX A2000 machines, serving 
 - Multiple model support: Qwen3.6 35B (Q4/Q5), Gemma 4 26B, **Qwen4 35B-A3B IQ3\_S** (6 GB, experts on CPU + engram on disk)
 - Flash Attention, q8_0 KV cache, context up to 160K tokens
 - Prompt cache in system RAM (`--cache-ram`)
-- Dynamic model switching via router (experimental)
+- **Router mode is the default** — one server, models loaded on demand via the `model` field (single-model compose remains a fallback)
 - Gemma 4 E2B vision — multimodal image detection (camera loop ~500 ms/cycle, ~85–95 tok/s)
 - GPU watchdog with self-heal (CPU fallback detection)
 - One-command provisioning (`install-llama.sh`)
@@ -247,19 +248,39 @@ Needle retrieval at 13K / 38K / 92,5K tokens all returned the correct value. Wit
 
 > The engram shard in `UD-IQ3_S` is **byte-identical** to the one in `UD-Q4_K_XL` (HF LFS OID `419b9385…`, 11 520 258 240 B). On a disk-constrained dev box you can download only shard 1 (18 288 935 008 B, SHA256 `f90fbe8b…`) and symlink shard 2 to the existing Q4_K_XL file. The installer downloads both shards by default.
 
-### Router mode (experimental)
+### Router mode (default)
 
-Start with `llama.sh start router`. Switch models dynamically via API — no restart:
+`install-llama.sh` now starts the router by default; the single-model docker-compose stack is the fallback. The router is a single `llama-server` without a fixed model, with presets from [`configs/router.ini`](configs/router.ini):
 
 ```bash
-curl -X POST http://localhost:8089/models/load \
-  -H "Content-Type: application/json" \
-  -d '{"model": "qwen-q4"}'
+# Start / resume the router (idempotent)
+bash deploy/start-router.sh
+
+# Optional systemd unit (auto-start on reboot)
+bash deploy/install-llama.sh qwen4 --with-systemd
+
+# List presets and switch models without a Docker restart
+curl -s localhost:8089/models
+curl -s localhost:8089/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"model":"qwen4-iq3s","messages":[{"role":"user","content":"hi"}],"max_tokens":64}'
+# or explicitly: POST /models/load  {"model":"qwen4-iq3s"}
 ```
 
-Models defined in [`configs/router-preset.ini`](configs/router-preset.ini). Router spawns child processes per model, proxies requests, and uses LRU unloading. **Maximum 2 models on 6 GB VRAM** — VRAM leak between swaps requires `docker restart llama-router`.
+Presets: `qwen4-iq3s` (128K, requires the b13186/sm\_86 image), `qwen-q4`, `qwen-q5` (require local Qwen3.6 GGUFs). Only **one model fits in 6 GB** (`--models-max 1`), so the router unloads the previous preset before loading another. It is started with `--models-memory-margin 512` and `--metrics`.
 
-> **Limitations:** VRAM leak on model switch, no auto-restart of child processes, single point of failure. Recommended only for dev/benchmarking on 6 GB. Best for GPUs with ≥24 GB VRAM.
+| Env override | Default | Purpose |
+|---|---|---|
+| `LLAMA_IMAGE` | `ghcr.io/noxgle/llama-server:stable-b12167-v1` | `qwen4` installs select `:qwen4-b13186-v1` instead |
+| `LLAMA_DIR` | repo root | install directory |
+| `LLAMA_PORT` | `8089` | port |
+| `LLAMA_ROUTER_CONTAINER` | `llama-router` | container name |
+| `LLAMA_MODELS_MAX` | `1` | resident presets (6 GB) |
+| `LLAMA_MODELS_DIR` | `$LLAMA_DIR/models` | host directory mounted at `/models` |
+| `LLAMA_PRESET` | `$LLAMA_DIR/configs/router.ini` | preset file |
+
+> **Fallback:** stop the router (`docker rm -f llama-router`) and use `cp configs/<name>.env .env && docker compose down && docker compose up -d`. `llama.sh start router` is kept as an alias to `deploy/start-router.sh`.
+>
+> **Known limitation:** a known VRAM leak on model swaps on 6 GB may require `docker restart llama-router`; keep `--models-max 1` and one active model.
 
 ---
 
@@ -316,6 +337,7 @@ Manage models via `docker run` (testing/development):
 ```bash
 /opt/llama/llama.sh start qwen       # Start Qwen3.6 (port 8089)
 /opt/llama/llama.sh start qwen4      # Start Qwen4 35B-A3B IQ3_S (6 GB image)
+/opt/llama/llama.sh start router     # Alias to deploy/start-router.sh (default mode)
 /opt/llama/llama.sh start gemma4     # Switch to Gemma4 (stops previous)
 /opt/llama/llama.sh status           # List running containers
 /opt/llama/llama.sh stop             # Stop all llama containers
@@ -380,12 +402,14 @@ systemctl daemon-reload && systemctl enable --now llama-gpu-watchdog.timer
 │   ├── gemma4-e2b-q4-k-m-mtp.env            (Gemma 4 E2B vision + MTP)
 │   ├── gemma4-e2b-q4-k-m-mtp-fast-v2.env    (Gemma 4 E2B fast camera loop)
 │   ├── gemma4-26b-q8_0-mtp.env              (deprecated)
-│   ├── router-preset.ini                    (router models)
-│   └── router.env                           (router main config)
+│   ├── router.ini                          (default router presets — all models)
+│   ├── router-preset.ini                   (legacy router presets)
+│   └── router.env                          (legacy router config)
 ├── deploy/
 │   ├── install-llama.sh           Single-command provisioning
 │   ├── install-llama-dev.sh        Dev variant
-│   └── systemd/                   Systemd units (watchdog, service)
+│   ├── start-router.sh            Router mode (default) — single source of flags
+│   └── systemd/                   Systemd units (router, watchdog, llama@)
 ├── scripts/                       GPU watchdog, benchmarks
 │   ├── gpu-watchdog.sh
 │   ├── benchmark-batch.sh
