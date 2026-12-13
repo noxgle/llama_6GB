@@ -3,6 +3,7 @@
 #
 # Usage:
 #   ./llama.sh start qwen       Start Qwen3.6 (port 8089, default)
+#   ./llama.sh start qwen4      Start Qwen4 35B-A3B IQ3_S (port 8089, 6 GB)
 #   ./llama.sh start gemma4     Start Gemma4 26B (port 8089)
 #   ./llama.sh stop             Stop and remove both containers
 #   ./llama.sh restart qwen     Stop + start Qwen
@@ -22,6 +23,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 IMAGE="${LLAMA_IMAGE:-ghcr.io/noxgle/llama-server:stable-b12167-v1}"
+# Track whether the caller explicitly picked an image: Qwen4 needs the
+# b13186/sm_86 tag, but an explicit LLAMA_IMAGE must always win.
+IMAGE_EXPLICIT="${LLAMA_IMAGE:+1}"
 CONFIG_DIR="$ROOT/configs"
 
 # ------------------------------------------------------------------
@@ -31,16 +35,19 @@ declare -A MODEL_CONTAINER MODEL_PORT MODEL_CONFIG
 MODEL_CONTAINER[qwen]="llama-qwen"
 MODEL_CONTAINER[gemma4]="llama-gemma4"
 MODEL_CONTAINER[qwen-q5]="llama-qwen-q5"
+MODEL_CONTAINER[qwen4]="llama-qwen4"
 MODEL_CONTAINER[router]="llama-router"
 
 MODEL_PORT[qwen]="8089"
 MODEL_PORT[gemma4]="8089"
 MODEL_PORT[qwen-q5]="8089"
+MODEL_PORT[qwen4]="8089"
 MODEL_PORT[router]="8089"
 
 MODEL_CONFIG[qwen]="qwen3.6-35ba3b-mtp-unsloth.env"
 MODEL_CONFIG[gemma4]="gemma4-26b-q4-k-m-mtp.env"
 MODEL_CONFIG[qwen-q5]="qwen3.6-35ba3b-mtp-unsloth-q5.env"
+MODEL_CONFIG[qwen4]="qwen4-35b-a3b-iq3s-6gb.env"
 MODEL_CONFIG[router]="router.env"
 
 ALL_MODELS=("${!MODEL_CONTAINER[@]}")
@@ -52,7 +59,7 @@ usage() {
   echo "Usage: $(basename "$0") {start|stop|restart|status|logs|pull} [model]"
   echo ""
   echo "Commands:"
-  echo "  start    <model>   Start container for model (qwen|gemma4|qwen-q5|router)"
+  echo "  start    <model>   Start container for model (qwen|qwen4|gemma4|qwen-q5|router)"
   echo "                     router = dynamic model switching (see configs/router-preset.ini)"
   echo "  stop                Stop and remove all llama containers"
   echo "  restart  <model>   Stop + start model"
@@ -126,7 +133,8 @@ append_mem_flags() {
       LLAMA_ARGS+=(--mlock --no-mmap)
       ;;
     *)
-      LLAMA_ARGS+=(--load-mode mlock)
+      # LOAD_MODE comes from the config (Qwen4 uses mmap + lazy-mode).
+      LLAMA_ARGS+=(--load-mode "${LOAD_MODE:-mlock}")
       ;;
   esac
 }
@@ -203,7 +211,7 @@ build_run_args() {
   LLAMA_ARGS+=(--port "${PORT:-8089}")
   LLAMA_ARGS+=(--host "${HOST:-0.0.0.0}")
   LLAMA_ARGS+=(-ngl "${NGLAYERS:-40}")
-  LLAMA_ARGS+=(-ot "${CPUMOE:-exps=CPU}")
+  LLAMA_ARGS+=(-ot "${OT_VALUE:-${CPUMOE:-exps=CPU}}")
   LLAMA_ARGS+=(-fa "${FLASHATTN:-on}")
   LLAMA_ARGS+=(-b "${BATCH:-1024}")
   LLAMA_ARGS+=(-ub "${UBATCH:-1024}")
@@ -213,6 +221,16 @@ build_run_args() {
   LLAMA_ARGS+=(--poll "${POLL:-50}")
   append_mem_flags
   LLAMA_ARGS+=(--fit off)
+  # Qwen4-only optional flags (empty in all legacy configs).
+  if [ -n "${LAZY_MODE:-}" ]; then
+    LLAMA_ARGS+=(--lazy-mode "$LAZY_MODE")
+  fi
+  if [ -n "${MOE_CACHE_MIB:-}" ]; then
+    LLAMA_ARGS+=(--moe-cache-mib "$MOE_CACHE_MIB")
+  fi
+  if [ -n "${MOE_CACHE_CPU_SHARE:-}" ]; then
+    LLAMA_ARGS+=(--moe-cache-cpu-share "$MOE_CACHE_CPU_SHARE")
+  fi
   LLAMA_ARGS+=(-ctk "${CACHE_TYPE_K:-q4_0}")
   LLAMA_ARGS+=(-ctv "${CACHE_TYPE_V:-q4_0}")
   LLAMA_ARGS+=(--ctx-checkpoints "${CTX_CHECKPOINTS:-4}")
@@ -288,6 +306,12 @@ cmd_start() {
   local config_file="$CONFIG_DIR/${MODEL_CONFIG[$model]}"
   local container="${MODEL_CONTAINER[$model]}"
   local port="${MODEL_PORT[$model]}"
+
+  # Qwen4 requires llama.cpp b13186+ with sm_86 CUDA kernels. The CI-published
+  # qwen4 tag is used unless the caller explicitly set LLAMA_IMAGE.
+  if [ "$model" = "qwen4" ] && [ -z "$IMAGE_EXPLICIT" ]; then
+    IMAGE="ghcr.io/noxgle/llama-server:qwen4-b13186-v1"
+  fi
 
   if [ ! -f "$config_file" ]; then
     echo "Config not found: $config_file"

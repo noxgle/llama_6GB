@@ -15,6 +15,7 @@ Three production models run in parallel on separate RTX A2000 machines, serving 
 - [Architecture](#architecture)
 - [Quick Start](#quick-start)
 - [Configuration](#configuration)
+- [Qwen4 35B-A3B on 6 GB](#qwen4-35b-a3b-on-6-gb)
 - [Operations](#operations)
 - [Project Structure](#project-structure)
 - [CI/CD](#cicd)
@@ -29,7 +30,7 @@ Three production models run in parallel on separate RTX A2000 machines, serving 
 
 - OpenAI-compatible chat completions API (`/v1/chat/completions`)
 - MTP (Multi-Token Prediction) speculative decoding for ~10–15% throughput gain
-- Multiple model support: Qwen3.6 35B (Q4/Q5), Gemma 4 26B
+- Multiple model support: Qwen3.6 35B (Q4/Q5), Gemma 4 26B, **Qwen4 35B-A3B IQ3\_S** (6 GB, experts on CPU + engram on disk)
 - Flash Attention, q8_0 KV cache, context up to 160K tokens
 - Prompt cache in system RAM (`--cache-ram`)
 - Dynamic model switching via router (experimental)
@@ -86,6 +87,9 @@ bash <(curl -fsSL https://raw.githubusercontent.com/noxgle/llama_6GB/master/depl
 
 # Qwen3.6 Q5_K_M (higher quality, ~30 tok/s, needs ≥35 GB free)
 bash <(curl -fsSL https://raw.githubusercontent.com/noxgle/llama_6GB/master/deploy/install-llama.sh) qwen-q5
+
+# Qwen4 35B-A3B IQ3_S (128K context, q8_0 KV, RTX A2000 6 GB, ~30 GB free)
+bash <(curl -fsSL https://raw.githubusercontent.com/noxgle/llama_6GB/master/deploy/install-llama.sh) qwen4
 ```
 
 The script installs Docker, `nvidia-container-toolkit`, pulls the server image, downloads model weights, and starts the server on **port 8089** with `restart: unless-stopped`.
@@ -145,6 +149,7 @@ curl http://<server-ip>:8089/v1/chat/completions \
 | **Gemma 4 E2B Q4\_K\_M + vision + MTP** | `configs/gemma4-e2b-q4-k-m-mtp.env` | Local GGUF + mmproj + MTP draft | ~95 tok/s | ~4.4 GiB |
 | **Gemma 4 E2B FAST v2** (camera) | `configs/gemma4-e2b-q4-k-m-mtp-fast-v2.env` | Local GGUF + mmproj + MTP draft | ~500 ms/cycle | ~4.4 GiB |
 | **Gemma4 Q8\_K\_XL** (deprecated) | `configs/gemma4-26b-q8_0-mtp.env` | Local GGUF (symlink) + draft head | ~11 tok/s | ~4.0 GiB |
+| **Qwen4 35B-A3B IQ3\_S** (6 GB) | `configs/qwen4-35b-a3b-iq3s-6gb.env` | Local 2-shard GGUF (IQ3\_S) | ~32 tok/s | ~5.2 GiB |
 
 ### Switching models
 
@@ -199,6 +204,48 @@ docker run --rm -v /opt/llama/models:/models -v llama_hf-cache:/root/.cache/hugg
 | `THREADS` / `THREADS_BATCH` | CPU threads (match LXC vCPU count) | `4` / `4` |
 
 > **Important:** `.env` changes require `docker compose down && docker compose up -d` — `restart` does **not** re-read `.env`. The `.env` file is in `.gitignore` and excluded from `sync.sh push`. To apply config changes on a server: `cp configs/<name>.env .env && docker compose down && docker compose up -d`.
+
+### Qwen4 35B-A3B on 6 GB
+
+Qwen4 is a 35B MoE (3B active) with a 20B n-gram embedding table ("engram"). It runs on a 6 GB card because **only the dense part (~2.4 GB) and a small hot-expert cache are on the GPU**; the 256 routed experts stay in host RAM and the 11.5 GB engram is memory-mapped from disk.
+
+```bash
+# One-command install (image + both GGUF shards + .env)
+bash deploy/install-llama.sh qwen4
+
+# Or manually:
+docker pull ghcr.io/noxgle/llama-server:qwen4-b13186-v1
+cp configs/qwen4-35b-a3b-iq3s-6gb.env .env
+docker compose down && docker compose up -d    # down+up, never restart
+./llama.sh start qwen4                         # docker run alternative
+```
+
+API model id: `qwen4-35b-a3b-iq3s` (preset `qwen4-35b-a3b-iq3s-6gb`).
+
+**Requirements:** llama.cpp **b13186+** (Qwen4 landed in PR #33626) with **sm\_86** CUDA kernels — the dedicated CI tag `qwen4-b13186-v1`. The normal `:stable-b12167-v1` image does not support Qwen4. ~30 GB free disk for both shards (29.8 GB), 40 GB RAM recommended (experts + mmap'd engram).
+
+**How the profile fits in 6 GB:**
+
+| Setting | Value | Reason |
+|---|---|---|
+| `CTX` / KV | `131072`, `q8_0`/`q8_0` | KV grows only in 10 sparse-attention layers (~1.25 GiB at 128K) |
+| `LOAD_MODE` / `LAZY_MODE` | `mmap` / `on` | engram shard read on demand from disk |
+| `OT_VALUE` | `per_layer_token_embd=CPU,exps=CPU` | engram + routed experts in host RAM |
+| `MOE_CACHE_MIB` | `1024` | hot-expert cache; **≥1536 OOMs at 128K/q8_0** |
+| `MOE_CACHE_CPU_SHARE` | `0.95` | +13% generation at no VRAM cost |
+| `SPEC_TYPE` | `none` | MTP head is embedded but slower here |
+
+**Measured (RTX A2000 6 GB, 4 vCPU, 40 GB RAM):**
+
+| Setup | Gen | Prefill | VRAM |
+|---|---:|---:|---:|
+| 16K, `q4_0` KV, cache 3072 | 43,3 tok/s | 56 tok/s | 5498 MiB |
+| 16K, `q4_0` KV, cache 256 | 32,4 tok/s | 44 tok/s | 2680 MiB |
+| **128K, `q8_0` KV, cache 1024** | **~32 tok/s** | **~590 tok/s** | **5304 MiB** |
+
+Needle retrieval at 13K / 38K / 92,5K tokens all returned the correct value. With `moe-cache-mib=2048` the model does not even load at 128K/q8_0 (466 MiB compute buffer allocation fails); `1536` loads but OOMs during a long prefill. `3072` is only valid for the 16K/`q4_0` configuration.
+
+> The engram shard in `UD-IQ3_S` is **byte-identical** to the one in `UD-Q4_K_XL` (HF LFS OID `419b9385…`, 11 520 258 240 B). On a disk-constrained dev box you can download only shard 1 (18 288 935 008 B, SHA256 `f90fbe8b…`) and symlink shard 2 to the existing Q4_K_XL file. The installer downloads both shards by default.
 
 ### Router mode (experimental)
 
@@ -268,6 +315,7 @@ Manage models via `docker run` (testing/development):
 
 ```bash
 /opt/llama/llama.sh start qwen       # Start Qwen3.6 (port 8089)
+/opt/llama/llama.sh start qwen4      # Start Qwen4 35B-A3B IQ3_S (6 GB image)
 /opt/llama/llama.sh start gemma4     # Switch to Gemma4 (stops previous)
 /opt/llama/llama.sh status           # List running containers
 /opt/llama/llama.sh stop             # Stop all llama containers
@@ -327,6 +375,7 @@ systemctl daemon-reload && systemctl enable --now llama-gpu-watchdog.timer
 ├── configs/                       Model config profiles (*.env)
 │   ├── qwen3.6-35ba3b-mtp-unsloth.env      (default)
 │   ├── qwen3.6-35ba3b-mtp-unsloth-q5.env   (Q5 variant)
+│   ├── qwen4-35b-a3b-iq3s-6gb.env          (Qwen4 35B-A3B, 6 GB)
 │   ├── gemma4-26b-q4-k-m-mtp.env            (Gemma4)
 │   ├── gemma4-e2b-q4-k-m-mtp.env            (Gemma 4 E2B vision + MTP)
 │   ├── gemma4-e2b-q4-k-m-mtp-fast-v2.env    (Gemma 4 E2B fast camera loop)
@@ -363,9 +412,11 @@ Build workflow: `.github/workflows/build.yml`
 |---|---|
 | Push to `master` | `ghcr.io/noxgle/llama-server:latest`, `:sha-<commit>` |
 | Tag `b*` or `stable-b<version>-v*` | `ghcr.io/noxgle/llama-server:<tag>` |
+| Tag `qwen4-b<version>-v*` | `ghcr.io/noxgle/llama-server:qwen4-b<version>-v*` (b13186 + sm\_86) |
 
 - Source: `ggml-org/llama.cpp.git` (stable default `b10665`, override with `LLAMA_REF`)
 - Build flag: `-DGGML_CUDA_NCCL=OFF` (single GPU, no libnccl)
+- `GGML_CUDA_ARCH` build-arg (optional): empty for legacy images, `86` for the Qwen4 tag (RTX A2000 / sm\_86). Can also be set via `workflow_dispatch.cuda_arch`.
 - **`GGML_NATIVE`:** CI builds use `GGML_NATIVE=OFF` (universal binary). For host-optimized performance, run `install-llama.sh <profile> --build-local` — this sets `GGML_NATIVE=ON` (`-march=native`), measured **+18% tok/s** on Ryzen 5600X.
 - Image is public — no authentication needed for pull
 - Self-hosted runner (6-core): ~60–90 min build; GitHub-hosted: ~3–4 h
@@ -382,6 +433,7 @@ Build workflow: `.github/workflows/build.yml`
 | Qwen3.6 Q5\_K\_M, q8\_0 KV, MTP | 26 GB | **29.0 tok/s** | — | 5.2 GiB | 24–27 GiB |
 | Gemma4 Q4\_K\_M + MTP draft, q4\_0 KV | ~17 GB + 462 MB | **~27 tok/s** | — | 5.4 GiB | 15 GiB |
 | Gemma 4 E2B Q4\_K\_M + vision + MTP, q8\_0 KV | 3.0 GB + 940 MB + 94 MB | **~85–95 tok/s** | — | 4.4 GiB | 8 GiB |
+| Qwen4 35B-A3B IQ3\_S, 128K q8\_0 KV, cache 1024 | 17,0 GiB + 10,7 GiB engram | **~32 tok/s** | ~590 t/s | 5.2 GiB | ~20 GiB |
 
 Key findings:
 - **BATCH=3072, UBATCH=1536** is optimal (Qwen3.6) — +88% prefill, −35% total time over baseline
@@ -423,6 +475,14 @@ kill -9 <PID>           # Free VRAM
 ### Empty Qwen response
 
 Qwen uses internal reasoning tokens. Set `"reasoning": false` in the request or `max_tokens >= 1024`.
+
+### Qwen4: `no kernel image is available for execution on the device`
+
+The normal image is built with sm\_89/sm\_120 CUDA kernels and cannot run on an RTX A2000 (sm\_86). Use `ghcr.io/noxgle/llama-server:qwen4-b13186-v1` (built with `GGML_CUDA_ARCH=86`) for Qwen4.
+
+### Qwen4: OOM at 128K context
+
+At `CTX=131072` with `q8_0` KV, `moe-cache-mib=2048` fails at load (466 MiB compute buffer) and `1536` OOMs during long prefills. Keep `1024` (~5304 MiB VRAM). Use `moe-cache-mib=3072` only with 16K/`q4_0`. Both Qwen4 shards must be present; if you use the symlink shortcut, the link target must be named `Qwen4-35B-A3B-UD-IQ3_S-00002-of-00002.gguf` so the split manifest resolves.
 
 > **More operational details:** [`AGENTS.md`](AGENTS.md) — deployment gotchas, recovery procedures, config conventions.
 

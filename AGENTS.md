@@ -43,6 +43,18 @@ This file is a critical provisioning script shared across all deployments. Chang
 - **llama.cpp:** commit `b10068` (master, 2026-06-29 — beyond b9770). Previous build: `8c146a8`. b10213 tested 2026-08-01 but **deferred** — see "b10213 status" below.
 - **Baseline throughput:** ~33.6 tok/s (knowledge suite, 10/10 A, 24K tok, 13.2 min), ~32.8 tok/s (long), prefill 507 t/s @ 85.8K prompt
 
+## Qwen4 35B-A3B on RTX A2000 6 GB (added 2026-12-13)
+
+- **Image:** CI tag `qwen4-b13186-v1` → `ghcr.io/noxgle/llama-server:qwen4-b13186-v1` (llama.cpp b13186, `GGML_CUDA_ARCH=86` / sm_86, `GGML_NATIVE=OFF`). `Dockerfile` has an optional `GGML_CUDA_ARCH` build-arg; `build.yml` has `workflow_dispatch.cuda_arch` (default `86`) and extracts `b[0-9]+` from any tag. Legacy images are unchanged (no arch override).
+- **Why a separate tag:** b12167 has no Qwen4 support; the `llama_16GB` CI image is sm_120-only and fails on A2000 with `no kernel image is available`. Production defaults stay on b12167, so no vision/Qwen3.6 regression testing is needed.
+- **Model:** `unsloth/Qwen4-35B-A3B-GGUF` @ `3260a77d6f04ad2a5b227b1915b6a1d148140fad`, `UD-IQ3_S`, two shards — shard 1 = 18 288 935 008 B (SHA256 `f90fbe8b2910dab37fb5302320f68282c760370834011f3b914f07641f02380b`), shard 2 = 11 520 258 240 B engram (HF LFS OID `419b9385…`, byte-identical to the Q4_K_XL engram). `install-llama.sh qwen4` downloads and verifies both; on disk-constrained `.38` shard 2 is a symlink to the existing Q4_K_XL shard.
+- **Config:** `configs/qwen4-35b-a3b-iq3s-6gb.env` — `CTX=131072`, `q8_0`/`q8_0` KV, `LOAD_MODE=mmap`, `LAZY_MODE=on`, `OT_VALUE='per_layer_token_embd=CPU,exps=CPU'`, `MOE_CACHE_MIB=1024`, `MOE_CACHE_CPU_SHARE=0.95`, `BATCH=1024`/`UBATCH=512`, MTP off.
+- **Wrapper flags:** `docker-compose.yml` / `llama.sh` added `LOAD_MODE`, `LAZY_FLAG`+`LAZY_MODE`, `OT_VALUE` (falls back to `CPUMOE`), `MOE_CACHE_FLAG`+`MOE_CACHE_MIB`, `MOE_CACHE_CPU_SHARE_FLAG`+`MOE_CACHE_CPU_SHARE`. Empty values are filtered by the entrypoint; verified all 13 legacy configs still render `-ot exps=CPU` with no MoE flags. `llama.sh start qwen4` selects the qwen4 image unless `LLAMA_IMAGE` is explicitly set.
+- **Measured on dev `.38` (RTX A2000 6 GB, 4 vCPU, 40 GB RAM):**
+  - 16K/`q4_0` cache sweep: 256 → 32.4 tok/s @ 2680 MiB; 512 → 34.7 @ 2936; 1024 → 38.6 @ 3448; 2048 → 41.2 @ 4472; 3072 → 43.3 @ 5498; 4096 fails to load.
+  - 128K/`q8_0`: `moe-cache-mib=2048` OOM at load (466 MiB compute buffer), `1536` loads but OOMs on a long prefill, `1280` works with no speed gain → **1024 chosen**: ~32 tok/s gen, ~590 tok/s prefill, 5304 MiB VRAM (834 MiB headroom). Needle retrieval at 13K / 38K / 92.5K passed.
+- **Gotchas:** `--fit off` is intentional (fail loudly, never shrink context silently); do NOT add these MoE flags to dense Qwen3.6 (no experts); both shards are required unless the symlink is verified by size + SHA/OID; do not apply the `llama_16GB` router.ini (sm_120 image) to this host. Backups on `.38`: `configs/router.ini.bak-128k`, `deploy/start-router.sh.bak.*`.
+
 ## Stable b12167 line (2026-11-06) — CURRENT
 - **Stable refs:** branch `stable/2026-11-06`, tag `stable-b12167-v1`; CI builds `:stable-b12167-v1` from the b-tag embedded in the stable tag (`LLAMA_NATIVE=OFF` — backup/rollback image only).
 - **Why this build:** first line after b11096 with the Gemma4 graph optimizations (#31356, huge E2B/E4B prefill gain) and the Gemma4 image-resize fix (#30922), plus ref-counted checkpoints (#30137), quantized-KV state fixes (#30541) and MTP conv snapshots (#31660). **No CLI flags removed** between b11096 and b12167.

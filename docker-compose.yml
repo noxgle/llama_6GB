@@ -55,7 +55,8 @@ services:
       - "-ngl"
       - "${NGLAYERS:-40}"
       - "-ot"
-      - "${CPUMOE:-exps=CPU}"
+      # OT_VALUE wins (Qwen4: per_layer_token_embd=CPU,exps=CPU); legacy configs use CPUMOE.
+      - "${OT_VALUE:-${CPUMOE:-exps=CPU}}"
       - "-fa"
       - "${FLASHATTN:-on}"
       - "-b"
@@ -71,9 +72,17 @@ services:
       - "--poll"
       - "${POLL:-50}"
       - "--load-mode"
-      - "mlock"
+      - "${LOAD_MODE:-mlock}"
       - "--fit"
       - "off"
+      # Optional Qwen4 flags. Flag+value are separate elements; empty ones are
+      # filtered by the entrypoint wrapper, so older configs are unaffected.
+      - "${LAZY_FLAG:-}"
+      - "${LAZY_MODE:-}"
+      - "${MOE_CACHE_FLAG:-}"
+      - "${MOE_CACHE_MIB:-}"
+      - "${MOE_CACHE_CPU_SHARE_FLAG:-}"
+      - "${MOE_CACHE_CPU_SHARE:-}"
       - "-ctk"
       - "${CACHE_TYPE_K:-q4_0}"
       - "-ctv"

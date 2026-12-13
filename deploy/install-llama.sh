@@ -5,6 +5,7 @@
 # Usage:
 #   bash deploy/install-llama.sh qwen          # from repo checkout
 #   bash deploy/install-llama.sh qwen-q5       # Q5_K_M variant
+#   bash deploy/install-llama.sh qwen4         # Qwen4 35B-A3B IQ3_S (6 GB GPU)
 #   bash <(curl -fsSL https://raw.githubusercontent.com/noxgle/llama_6GB/master/deploy/install-llama.sh) qwen
 #
 # Prerequisites:
@@ -55,14 +56,15 @@ esac
 # Overridable via environment
 REPO_URL="${LLAMA_REPO:-https://github.com/noxgle/llama_6GB.git}"
 INSTALL_DIR="${LLAMA_DIR:-/opt/llama}"
+LLAMA_IMAGE_EXPLICIT="${LLAMA_IMAGE:+1}"
 LLAMA_IMAGE="${LLAMA_IMAGE:-ghcr.io/noxgle/llama-server:b10665}"
 
 # Model validation
 case "$MODEL" in
-  qwen|gemma4|qwen-q5) ;;
+  qwen|gemma4|qwen-q5|qwen4) ;;
   *)
     cat >&2 <<EOF
-Usage: $(basename "$0") {qwen|gemma4|qwen-q5} [--build-local]
+Usage: $(basename "$0") {qwen|gemma4|qwen-q5|qwen4} [--build-local]
 
 Installs Docker, nvidia-container-toolkit, and a llama.cpp server
 with the selected model, configured for autostart on port 8089.
@@ -76,10 +78,16 @@ Examples:
   bash $(basename "$0") qwen --build-local # Qwen3.6 (local build, -march=native)
   bash $(basename "$0") gemma4            # Gemma4 26B (alternative)
   bash $(basename "$0") qwen-q5           # Qwen3.6 Q5_K_M (higher quality)
+  bash $(basename "$0") qwen4             # Qwen4 35B-A3B IQ3_S (b13186/sm_86)
 EOF
     exit 1
     ;;
 esac
+
+# Qwen4 requires b13186 with sm_86 kernels; CI publishes a dedicated tag.
+if [ "$MODEL" = "qwen4" ] && [ -z "$LLAMA_IMAGE_EXPLICIT" ]; then
+  LLAMA_IMAGE="ghcr.io/noxgle/llama-server:qwen4-b13186-v1"
+fi
 
 # ==================================================================
 # Helpers
@@ -303,6 +311,7 @@ heading "Step 7/10 — Disk space check"
 
 case "$MODEL" in
   qwen-q5) MODEL_MIN_GB=35 ;;  # Q5_K_M ~26 GB + download + buffer
+  qwen4)   MODEL_MIN_GB=35 ;;  # IQ3_S: 17.0 GiB + 10.7 GiB engram + buffer
   *)       MODEL_MIN_GB=25 ;;  # Q4_K_M ~22 GB, Gemma4 Q4_K_M ~16 GB
 esac
 if [ "$BUILD_LOCAL" = true ]; then
@@ -325,6 +334,7 @@ case "$MODEL" in
   qwen)    CONFIG_NAME="qwen3.6-35ba3b-mtp-unsloth.env" ;;
   gemma4)  CONFIG_NAME="gemma4-26b-q4-k-m-mtp.env" ;;
   qwen-q5) CONFIG_NAME="qwen3.6-35ba3b-mtp-unsloth-q5.env" ;;
+  qwen4)   CONFIG_NAME="qwen4-35b-a3b-iq3s-6gb.env" ;;
   *)       die "Unknown model: $MODEL (bug in script)" ;;
 esac
 CONFIG_FILE="$INSTALL_DIR/configs/$CONFIG_NAME"
@@ -398,6 +408,42 @@ case "$MODEL" in
       warn ""
       warn "The server won't start until the file is present."
     fi
+    ;;
+  qwen4)
+    # Qwen4-35B-A3B UD-IQ3_S — two shards, pinned revision. The second shard
+    # is the 11.5 GB engram; llama.cpp reads it on demand (mmap + lazy-mode).
+    QWEN4_DIR="$INSTALL_DIR/models/qwen4"
+    mkdir -p "$QWEN4_DIR"
+    QWEN4_REV="3260a77d6f04ad2a5b227b1915b6a1d148140fad"
+    QWEN4_BASE="https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/$QWEN4_REV/UD-IQ3_S"
+    QWEN4_FILES=(
+      "Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf:18288935008:f90fbe8b2910dab37fb5302320f68282c760370834011f3b914f07641f02380b"
+      "Qwen4-35B-A3B-UD-IQ3_S-00002-of-00002.gguf:11520258240:"
+    )
+    for spec in "${QWEN4_FILES[@]}"; do
+      IFS=: read -r fname fsize fsha <<< "$spec"
+      target="$QWEN4_DIR/$fname"
+      if [ -f "$target" ] && [ "$(stat -c%s "$target")" -eq "$fsize" ]; then
+        info "Already present: $fname"
+        continue
+      fi
+      info "Downloading $fname ($(numfmt --to=iec "$fsize")) ..."
+      if ! curl -fL -C - --retry 5 --retry-delay 3 -o "$target" "$QWEN4_BASE/$fname"; then
+        warn "Download failed. Resume: curl -C - -L -o $target $QWEN4_BASE/$fname"
+        continue
+      fi
+      if [ "$(stat -c%s "$target")" -ne "$fsize" ]; then
+        warn "Size mismatch for $fname — delete it and re-run to retry."
+        continue
+      fi
+      magic=$(head -c 4 "$target" | od -An -tx1 | tr -d ' \n')
+      [ "$magic" = "47475546" ] || warn "Not a GGUF file: $fname (magic=$magic)"
+      if [ -n "$fsha" ]; then
+        actual=$(sha256sum "$target" | awk '{print $1}')
+        [ "$actual" = "$fsha" ] || warn "SHA256 mismatch for $fname: $actual"
+      fi
+      info "Verified $fname"
+    done
     ;;
 esac
 

@@ -30,6 +30,10 @@ on:
         description: 'Parallel build jobs'
         required: false
         default: '4'
+      cuda_arch:
+        description: 'CMAKE_CUDA_ARCHITECTURES (e.g. 86 for A2000, 86;120a for both)'
+        required: false
+        default: '86'
 
 env:
   REGISTRY: ghcr.io
@@ -74,19 +78,24 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "llama_ref=${{ inputs.llama_ref }}" >> "$GITHUB_OUTPUT"
             echo "build_jobs=${{ inputs.build_jobs }}" >> "$GITHUB_OUTPUT"
+            echo "cuda_arch=${{ inputs.cuda_arch }}" >> "$GITHUB_OUTPUT"
           elif [ "${{ github.ref_type }}" = "tag" ]; then
-            # Stable tags encode the pinned llama.cpp b-tag, e.g. stable-b10665-v1.
-            # Fall back to master only for a stable tag that has no b-tag component.
-            if [[ "${{ github.ref_name }}" == stable* ]]; then
-              stable_ref=$(printf '%s' "${{ github.ref_name }}" | grep -oE 'b[0-9]+' | head -1 || true)
-              echo "llama_ref=${stable_ref:-master}" >> "$GITHUB_OUTPUT"
+            # Tags encode the pinned llama.cpp b-tag, e.g. stable-b12167-v1
+            # or qwen4-b13186-v1. Fall back to master if none is embedded.
+            stable_ref=$(printf '%s' "${{ github.ref_name }}" | grep -oE 'b[0-9]+' | head -1 || true)
+            echo "llama_ref=${stable_ref:-master}" >> "$GITHUB_OUTPUT"
+            # Qwen4 tags are built for sm_86 (RTX A2000); all legacy tags keep
+            # CMake's default so already-tested images are unchanged.
+            if [[ "${{ github.ref_name }}" == qwen4-* ]]; then
+              echo "cuda_arch=86" >> "$GITHUB_OUTPUT"
             else
-              echo "llama_ref=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+              echo "cuda_arch=" >> "$GITHUB_OUTPUT"
             fi
             echo "build_jobs=4" >> "$GITHUB_OUTPUT"
           else
             echo "llama_ref=master" >> "$GITHUB_OUTPUT"
             echo "build_jobs=4" >> "$GITHUB_OUTPUT"
+            echo "cuda_arch=" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build and push
@@ -99,6 +108,7 @@ jobs:
           build-args: |
             LLAMA_REF=${{ steps.args.outputs.llama_ref }}
             BUILD_JOBS=${{ steps.args.outputs.build_jobs }}
+            GGML_CUDA_ARCH=${{ steps.args.outputs.cuda_arch }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           # On self-hosted runner, also export to local Docker store for

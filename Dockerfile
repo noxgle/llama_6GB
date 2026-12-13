@@ -8,6 +8,9 @@ FROM nvidia/cuda:12.4.0-devel-ubuntu22.04 AS builder
 ARG LLAMA_REPO=https://github.com/ggml-org/llama.cpp.git
 ARG LLAMA_REF=b10665
 ARG LLAMA_NATIVE=OFF
+# Optional CUDA architecture override (e.g. 86 for RTX A2000, 86;120a for both
+# A2000 and Blackwell). Empty = keep CMake's default (unchanged legacy builds).
+ARG GGML_CUDA_ARCH=""
 ARG BUILD_JOBS=6
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -39,6 +42,7 @@ RUN cmake -B build \
         -DGGML_CUDA_NCCL=OFF \
         -DLLAMA_OPENSSL=ON \
         -DGGML_NATIVE=${LLAMA_NATIVE} \
+        ${GGML_CUDA_ARCH:+-DCMAKE_CUDA_ARCHITECTURES=$GGML_CUDA_ARCH} \
         -DCMAKE_EXE_LINKER_FLAGS="-L/usr/local/cuda/lib64/stubs -Wl,-rpath,/usr/local/cuda/lib64" \
     && cmake --build build --config Release -j${BUILD_JOBS} -- llama-server
 
