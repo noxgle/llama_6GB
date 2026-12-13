@@ -19,7 +19,7 @@ name: Build llama-server
 on:
   push:
     branches: [master]
-    tags: ['b*', 'stable*']
+    tags: ['b*', 'stable*', 'qwen4-*']
   workflow_dispatch:
     inputs:
       llama_ref:
