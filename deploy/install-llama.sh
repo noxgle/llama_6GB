@@ -58,7 +58,9 @@ done
 REPO_URL="${LLAMA_REPO:-https://github.com/noxgle/llama_6GB.git}"
 INSTALL_DIR="${LLAMA_DIR:-/opt/llama}"
 LLAMA_IMAGE_EXPLICIT="${LLAMA_IMAGE:+1}"
-LLAMA_IMAGE="${LLAMA_IMAGE:-ghcr.io/noxgle/llama-server:stable-b12167-v1}"
+# Export so child processes (deploy/start-router.sh) see the selected image —
+# otherwise they fall back to the legacy stable tag.
+export LLAMA_IMAGE="${LLAMA_IMAGE:-ghcr.io/noxgle/llama-server:stable-b12167-v1}"
 
 # Model validation
 case "$MODEL" in
