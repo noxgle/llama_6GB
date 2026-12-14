@@ -55,6 +55,16 @@ This file is a critical provisioning script shared across all deployments. Chang
   - 128K/`q8_0`: `moe-cache-mib=2048` OOM at load (466 MiB compute buffer), `1536` loads but OOMs on a long prefill, `1280` works with no speed gain → **1024 chosen**: ~32 tok/s gen, ~590 tok/s prefill, 5304 MiB VRAM (834 MiB headroom). Needle retrieval at 13K / 38K / 92.5K passed.
 - **Gotchas:** `--fit off` is intentional (fail loudly, never shrink context silently); do NOT add these MoE flags to dense Qwen3.6 (no experts); both shards are required unless the symlink is verified by size + SHA/OID; do not apply the `llama_16GB` router.ini (sm_120 image) to this host. Backups on `.38`: `configs/router.ini.bak-128k`, `deploy/start-router.sh.bak.*`.
 
+## Base Qwen3.6 retired after A/B (2026-12-13/14)
+
+Three-round A/B on dev `.38` (RTX A2000 6 GB), identical prompts through the router. Raw JSON: `/tmp/ab-qwen4-vs-qwen36.json`, `/tmp/ab-round2.json`, `/tmp/ab-hard.json`, `/tmp/ab-hard2.json`.
+
+- **Round 1 (10 knowledge tasks, thinking off correctly):** merytoryczny remis; Qwen4 14,9 s / 506 tokenów na zadanie, 9/10 `finish=stop`; Qwen3.6 23,8 s / 605 tokenów, 8/10 `finish=stop`.
+- **Round 2:** coding 3/3 PASS both; Polish tie; needle 32K/64K both correct (Qwen3.6 prefill 939/744 vs Qwen4 610/594 tok/s — its only clear margin); thinking on hard task: Qwen4 clean 585-token answer, Qwen3.6 leaked thinking into `content` and hit the limit.
+- **Round 3 (6 hard questions, thinking on, 3072 tokens):** Qwen4 delivered a final `content` answer in 3/6 (math proof, knights, Monty Hall), Qwen3.6 in 2/6 (math proof, Rayleigh scattering). Several Qwen3.6 responses put everything into `reasoning_content`, so clients saw no answer.
+- **Config gotchas:** Qwen3.6 needs `chat_template_kwargs: {"enable_thinking": false}` — plain `reasoning: false` is NOT enough. Qwen4 needs top-level `reasoning_effort: "off"`; putting it in `chat_template_kwargs` returns HTTP 500 (`Conflicting thinking settings`).
+- **Decision:** base Qwen3.6 Q4/Q5 presets removed from `configs/router.ini`; their `.env` files moved to `configs/archive/`; `install-llama.sh` / `llama.sh` no longer offer `qwen` or `qwen-q5`; 22,6 GB Qwen3.6 weights removed from `.38`. Specialized descendants (abliterated Q5/Q6, Tiel-Coder, Cyber-Tiel-Coder) remain active configs.
+
 ## Stable b12167 line (2026-11-06) — CURRENT
 - **Stable refs:** branch `stable/2026-11-06`, tag `stable-b12167-v1`; CI builds `:stable-b12167-v1` from the b-tag embedded in the stable tag (`LLAMA_NATIVE=OFF` — backup/rollback image only).
 - **Why this build:** first line after b11096 with the Gemma4 graph optimizations (#31356, huge E2B/E4B prefill gain) and the Gemma4 image-resize fix (#30922), plus ref-counted checkpoints (#30137), quantized-KV state fixes (#30541) and MTP conv snapshots (#31660). **No CLI flags removed** between b11096 and b12167.
@@ -155,9 +165,9 @@ curl -s http://192.168.200.38:8089/health
 
 ### Router mode (default since 2026-12-13)
 
-`deploy/start-router.sh` is the single source of router flags (mirrors `llama_16GB`): `--models-preset /router.ini --models-max 1 --models-memory-margin 512 --host ... --alias router --jinja --threads-http 2 --fit off --metrics`. **No global `--load-mode`** — each preset sets its own (`mmap` for Qwen4, `mlock` for Qwen3.6). `install-llama.sh` starts the router by default; single-model compose is the fallback. `llama.sh start router` is a compatibility alias delegating to the script.
+`deploy/start-router.sh` is the single source of router flags (mirrors `llama_16GB`): `--models-preset /router.ini --models-max 1 --models-memory-margin 512 --host ... --alias router --jinja --threads-http 2 --fit off --metrics`. **No global `--load-mode`** — each preset sets its own (Qwen4 uses `mmap`). `install-llama.sh` starts the router by default; single-model compose is the fallback. `llama.sh start router` is a compatibility alias delegating to the script.
 
-Presets live in `configs/router.ini` (`qwen4-iq3s`, `qwen-q4`, `qwen-q5`); `configs/router-preset.ini` is legacy. Env overrides: `LLAMA_IMAGE`, `LLAMA_DIR`, `LLAMA_PORT`, `LLAMA_ROUTER_CONTAINER`, `LLAMA_MODELS_MAX`, `LLAMA_MODELS_DIR`, `LLAMA_PRESET`. For Qwen4 use `LLAMA_IMAGE=ghcr.io/noxgle/llama-server:qwen4-b13186-v1` and `LLAMA_MODELS_DIR` pointing at the directory containing `models/qwen4/`.
+Presets live in `configs/router.ini` (**only `qwen4-iq3s`** since 2026-12-13); `configs/router-preset.ini` is legacy. Env overrides: `LLAMA_IMAGE`, `LLAMA_DIR`, `LLAMA_PORT`, `LLAMA_ROUTER_CONTAINER`, `LLAMA_MODELS_MAX`, `LLAMA_MODELS_DIR`, `LLAMA_PRESET`. For Qwen4 use `LLAMA_IMAGE=ghcr.io/noxgle/llama-server:qwen4-b13186-v1` and `LLAMA_MODELS_DIR` pointing at the directory containing `models/qwen4/`.
 
 `--with-systemd` installs `deploy/systemd/llama-router.service` (Type=oneshot, `Conflicts=llama@.service`, image captured at install time). On 6 GB keep `--models-max 1`; a VRAM leak on model swaps may require `docker restart llama-router`.
 

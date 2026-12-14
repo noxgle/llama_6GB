@@ -2,9 +2,9 @@
 # llama.sh — llama.cpp server control script (docker run, no compose)
 #
 # Usage:
-#   ./llama.sh start qwen       Start Qwen3.6 (port 8089, default)
 #   ./llama.sh start qwen4      Start Qwen4 35B-A3B IQ3_S (port 8089, 6 GB)
 #   ./llama.sh start gemma4     Start Gemma4 26B (port 8089)
+#   ./llama.sh start router     Router mode (default — deploy/start-router.sh)
 #   ./llama.sh stop             Stop and remove both containers
 #   ./llama.sh restart qwen     Stop + start Qwen
 #   ./llama.sh status           List running llama containers
@@ -32,21 +32,15 @@ CONFIG_DIR="$ROOT/configs"
 # Model definitions
 # ------------------------------------------------------------------
 declare -A MODEL_CONTAINER MODEL_PORT MODEL_CONFIG
-MODEL_CONTAINER[qwen]="llama-qwen"
 MODEL_CONTAINER[gemma4]="llama-gemma4"
-MODEL_CONTAINER[qwen-q5]="llama-qwen-q5"
 MODEL_CONTAINER[qwen4]="llama-qwen4"
 MODEL_CONTAINER[router]="llama-router"
 
-MODEL_PORT[qwen]="8089"
 MODEL_PORT[gemma4]="8089"
-MODEL_PORT[qwen-q5]="8089"
 MODEL_PORT[qwen4]="8089"
 MODEL_PORT[router]="8089"
 
-MODEL_CONFIG[qwen]="qwen3.6-35ba3b-mtp-unsloth.env"
 MODEL_CONFIG[gemma4]="gemma4-26b-q4-k-m-mtp.env"
-MODEL_CONFIG[qwen-q5]="qwen3.6-35ba3b-mtp-unsloth-q5.env"
 MODEL_CONFIG[qwen4]="qwen4-35b-a3b-iq3s-6gb.env"
 MODEL_CONFIG[router]="router.env"
 
@@ -59,7 +53,7 @@ usage() {
   echo "Usage: $(basename "$0") {start|stop|restart|status|logs|pull} [model]"
   echo ""
   echo "Commands:"
-  echo "  start    <model>   Start container for model (qwen|qwen4|gemma4|qwen-q5|router)"
+  echo "  start    <model>   Start container for model (qwen4|gemma4|router)"
   echo "                     router = dynamic model switching (see configs/router-preset.ini)"
   echo "  stop                Stop and remove all llama containers"
   echo "  restart  <model>   Stop + start model"

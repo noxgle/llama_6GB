@@ -80,22 +80,16 @@ Host pre-requisites: NVIDIA drivers, GPU passthrough (for Proxmox LXC), kernel m
 ### New machine (Debian 12+ / Ubuntu 22.04+)
 
 ```bash
-# Qwen3.6 (production default, ~33 tok/s)
-bash <(curl -fsSL https://raw.githubusercontent.com/noxgle/llama_6GB/master/deploy/install-llama.sh) qwen
+# Qwen4 35B-A3B IQ3_S (128K context, q8_0 KV, RTX A2000 6 GB, ~30 GB free)
+bash <(curl -fsSL https://raw.githubusercontent.com/noxgle/llama_6GB/master/deploy/install-llama.sh) qwen4
 
 # Gemma4 26B (alternative, ~27 tok/s)
 bash <(curl -fsSL https://raw.githubusercontent.com/noxgle/llama_6GB/master/deploy/install-llama.sh) gemma4
-
-# Qwen3.6 Q5_K_M (higher quality, ~30 tok/s, needs ≥35 GB free)
-bash <(curl -fsSL https://raw.githubusercontent.com/noxgle/llama_6GB/master/deploy/install-llama.sh) qwen-q5
-
-# Qwen4 35B-A3B IQ3_S (128K context, q8_0 KV, RTX A2000 6 GB, ~30 GB free)
-bash <(curl -fsSL https://raw.githubusercontent.com/noxgle/llama_6GB/master/deploy/install-llama.sh) qwen4
 ```
 
-The script installs Docker, `nvidia-container-toolkit`, pulls the server image, downloads model weights, and starts the server on **port 8089** with `restart: unless-stopped`.
+The script installs Docker, `nvidia-container-toolkit`, pulls the server image, downloads model weights, and starts the **router** on port 8089 (default mode). Base Qwen3.6 Q4/Q5 were retired on 2026-12-13 after an A/B against Qwen4 (see below); their configs are in `configs/archive/`.
 
-> **Minimum disk:** 70 GB (80 GB for Q5 variant). For Proxmox LXC: GPU passthrough required on host.
+> **Minimum disk:** 30 GB for Qwen4 IQ3_S (both shards), 70 GB for the full multi-model set. For Proxmox LXC: GPU passthrough required on host.
 
 ### Local build (host-optimized, ~18% faster)
 
@@ -104,7 +98,7 @@ By default, `install-llama.sh` pulls a pre-built CI image with `GGML_NATIVE=OFF`
 For maximum throughput, build directly on the target machine:
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/noxgle/llama_6GB/master/deploy/install-llama.sh) qwen --build-local
+bash <(curl -fsSL https://raw.githubusercontent.com/noxgle/llama_6GB/master/deploy/install-llama.sh) qwen4 --build-local
 ```
 
 This sets `GGML_NATIVE=ON`, enabling `-march=native` optimization for the host CPU. Measured **+18% tok/s** on Ryzen 5600X (33.9 vs 28.6 tok/s in short-gen benchmarks). Build takes ~36 min — one-time cost per machine.
@@ -114,18 +108,13 @@ This sets `GGML_NATIVE=ON`, enabling `-march=native` optimization for the host C
 Pin to a specific release tag instead of `master`:
 
 ```bash
-# Current stable (stable-b10665-v1)
-
-bash <(curl -fsSL https://raw.githubusercontent.com/noxgle/llama_6GB/stable-b10665-v1/deploy/install-llama.sh) qwen
-bash <(curl -fsSL https://raw.githubusercontent.com/noxgle/llama_6GB/stable-b10665-v1/deploy/install-llama.sh) gemma4
-bash <(curl -fsSL https://raw.githubusercontent.com/noxgle/llama_6GB/stable-b10665-v1/deploy/install-llama.sh) qwen-q5
-# Previous stable (stable-b10068-v1, rollback)
-bash <(curl -fsSL https://raw.githubusercontent.com/noxgle/llama_6GB/stable-b10068-v1/deploy/install-llama.sh) qwen
-bash <(curl -fsSL https://raw.githubusercontent.com/noxgle/llama_6GB/stable-b10068-v1/deploy/install-llama.sh) gemma4
-bash <(curl -fsSL https://raw.githubusercontent.com/noxgle/llama_6GB/stable-b10068-v1/deploy/install-llama.sh) qwen-q5
+# Current stable (stable-b12167-v1) — legacy models
+bash <(curl -fsSL https://raw.githubusercontent.com/noxgle/llama_6GB/stable-b12167-v1/deploy/install-llama.sh) gemma4
+# Qwen4 uses its own dedicated tag (b13186 + sm_86)
+docker pull ghcr.io/noxgle/llama-server:qwen4-b13186-v1
 ```
 
-> **Vision rollback:** b10665 is approved for Qwen text/Q5 workloads. Gemma 4 E2B vision remains on `b10068` because b10665 generated 97.8 tok/s versus the 114.3 tok/s b10068 control.
+> **Vision note:** Gemma 4 E2B vision history is in `AGENTS.md` (b10068 rollback). Qwen4 requires the dedicated `:qwen4-b13186-v1` tag.
 
 ### Verify
 
@@ -144,8 +133,6 @@ curl http://<server-ip>:8089/v1/chat/completions \
 
 | Profile | Config file | Model source | Speed | VRAM |
 |---|---|---|---|---:|
-| **Qwen3.6 Q4\_K\_M** (default) | `configs/qwen3.6-35ba3b-mtp-unsloth.env` | `-hf unsloth/...:5bc3e23` (pinned, Dynamic 2.0) | ~33 tok/s | ~5.2 GiB |
-| **Qwen3.6 Q5\_K\_M** | `configs/qwen3.6-35ba3b-mtp-unsloth-q5.env` | Local GGUF | ~29 tok/s | ~5.2 GiB |
 | **Gemma4 26B Q4\_K\_M + MTP** | `configs/gemma4-26b-q4-k-m-mtp.env` | Local GGUF (symlink) + draft head | ~27 tok/s | ~5.4 GiB |
 | **Gemma 4 E2B Q4\_K\_M + vision + MTP** | `configs/gemma4-e2b-q4-k-m-mtp.env` | Local GGUF + mmproj + MTP draft | ~95 tok/s | ~4.4 GiB |
 | **Gemma 4 E2B FAST v2** (camera) | `configs/gemma4-e2b-q4-k-m-mtp-fast-v2.env` | Local GGUF + mmproj + MTP draft | ~500 ms/cycle | ~4.4 GiB |
@@ -155,8 +142,8 @@ curl http://<server-ip>:8089/v1/chat/completions \
 ### Switching models
 
 ```bash
-# On server, copy the desired config and restart
-cp configs/qwen3.6-35ba3b-mtp-unsloth-q5.env .env
+# Fallback single-model mode (router must be stopped first)
+cp configs/qwen4-35b-a3b-iq3s-6gb.env .env
 docker compose down && docker compose up -d
 ```
 
@@ -191,16 +178,18 @@ docker run --rm -v /opt/llama/models:/models -v llama_hf-cache:/root/.cache/hugg
 
 ### Key environment variables
 
-| Variable | Description | Qwen3.6 (default) |
+| Variable | Description | Qwen4 (default) |
 |---|---|---|
-| `MODEL` / `MODEL_FLAG` | Model source (`-hf` repo or `-m` local path) | `unsloth/Qwen3.6-35B-A3B-MTP-GGUF:5bc3e23…` |
-| `CTX` | Context length | `143360` (140K) |
+| `MODEL` / `MODEL_FLAG` | Model source (`-m` local path) | `/models/qwen4/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf` |
+| `CTX` | Context length | `131072` (128K) |
 | `NGLAYERS` | GPU layers (999 = all) | `999` |
-| `BATCH` / `UBATCH` | Batch sizes | `3072` / `1536` |
+| `BATCH` / `UBATCH` | Batch sizes | `1024` / `512` |
 | `CACHE_TYPE_K` / `CACHE_TYPE_V` | KV cache precision | `q8_0` / `q8_0` |
-| `CACHE_RAM` | Prompt cache in system RAM (MB) | `4096` |
-| `SPEC_TYPE` | Speculative decoding mode | `draft-mtp` |
-| `SPEC_DRAFT_N_MAX` | MTP draft tokens per step | `1` |
+| `CACHE_RAM` | Prompt cache in system RAM (MB) | `2048` |
+| `OT_VALUE` | Tensor override (`-ot`) | `per_layer_token_embd=CPU,exps=CPU` |
+| `MOE_CACHE_MIB` | GPU hot-expert cache | `1024` |
+| `LOAD_MODE` | Weight loading | `mmap` (`LAZY_MODE=on`) |
+| `SPEC_TYPE` | Speculative decoding mode | `none` (MTP head embedded but slower) |
 | `CPUMOE` | MoE expert placement | `exps=CPU` |
 | `THREADS` / `THREADS_BATCH` | CPU threads (match LXC vCPU count) | `4` / `4` |
 
@@ -248,6 +237,16 @@ Needle retrieval at 13K / 38K / 92,5K tokens all returned the correct value. Wit
 
 > The engram shard in `UD-IQ3_S` is **byte-identical** to the one in `UD-Q4_K_XL` (HF LFS OID `419b9385…`, 11 520 258 240 B). On a disk-constrained dev box you can download only shard 1 (18 288 935 008 B, SHA256 `f90fbe8b…`) and symlink shard 2 to the existing Q4_K_XL file. The installer downloads both shards by default.
 
+### Why base Qwen3.6 was retired (A/B, 2026-12-13)
+
+Three rounds on `.38` (RTX A2000 6 GB), identical prompts through the router:
+
+- **10-task knowledge suite:** merytoryczny remis, ale Qwen4 potrzebował śr. 14,9 s i 506 tokenów na zadanie vs 23,8 s / 605 tokenów u Qwen3.6 (`finish=stop` 9/10 vs 8/10).
+- **Kodowanie (3 funkcje, automatyczne testy):** 3/3 PASS dla obu. **Polski:** remis. **Needle 32K/64K:** oba poprawne; Qwen3.6 miał szybszy prefill (939/744 vs 610/594 tok/s) — jego jedyny wyraźny margines.
+- **Trudne pytania z myśleniem:** Qwen4 dotarł do czystej odpowiedzi w 3/6, Qwen3.6 w 2/6 (w pozostałych cały budżet poszedł na `reasoning_content`, więc klient nie dostawał odpowiedzi).
+
+Qwen3.6 wymagał też nieoczywistego `chat_template_kwargs: {"enable_thinking": false}` (sam `reasoning: false` nie wystarczał) oraz osobnego image'u i wag. Waga przewag Qwen4 (opóźnienie, dostępność odpowiedzi, utrzymanie) przeważyła: presety `qwen-q4`/`qwen-q5` usunięto, ich configi przeniesiono do `configs/archive/`. Specjalistyczne warianty (abliterated, Tiel, Cyber-Tiel) pozostają.
+
 ### Router mode (default)
 
 `install-llama.sh` now starts the router by default; the single-model docker-compose stack is the fallback. The router is a single `llama-server` without a fixed model, with presets from [`configs/router.ini`](configs/router.ini):
@@ -266,7 +265,7 @@ curl -s localhost:8089/v1/chat/completions -H 'Content-Type: application/json' \
 # or explicitly: POST /models/load  {"model":"qwen4-iq3s"}
 ```
 
-Presets: `qwen4-iq3s` (128K, requires the b13186/sm\_86 image), `qwen-q4`, `qwen-q5` (require local Qwen3.6 GGUFs). Only **one model fits in 6 GB** (`--models-max 1`), so the router unloads the previous preset before loading another. It is started with `--models-memory-margin 512` and `--metrics`.
+Preset: `qwen4-iq3s` (128K, requires the b13186/sm\_86 image). Base Qwen3.6 presets were removed on 2026-12-13. Only **one model fits in 6 GB** (`--models-max 1`), so the router unloads the previous preset before loading another. It is started with `--models-memory-margin 512` and `--metrics`.
 
 | Env override | Default | Purpose |
 |---|---|---|
@@ -335,7 +334,6 @@ The model returns a concise description without reasoning tokens — optimized f
 Manage models via `docker run` (testing/development):
 
 ```bash
-/opt/llama/llama.sh start qwen       # Start Qwen3.6 (port 8089)
 /opt/llama/llama.sh start qwen4      # Start Qwen4 35B-A3B IQ3_S (6 GB image)
 /opt/llama/llama.sh start router     # Alias to deploy/start-router.sh (default mode)
 /opt/llama/llama.sh start gemma4     # Switch to Gemma4 (stops previous)
@@ -453,14 +451,12 @@ Build workflow: `.github/workflows/build.yml`
 
 | Config | Model | Gen speed | Prefill (45K) | VRAM | RAM |
 |---|---|---|---:|---:|---:|
-| Qwen3.6 Q4\_K\_M, q8\_0 KV, MTP | 22.7 GB | **~33 tok/s** | **~680 t/s** | 5.2 GiB | 20 GiB |
-| Qwen3.6 Q5\_K\_M, q8\_0 KV, MTP | 26 GB | **29.0 tok/s** | — | 5.2 GiB | 24–27 GiB |
 | Gemma4 Q4\_K\_M + MTP draft, q4\_0 KV | ~17 GB + 462 MB | **~27 tok/s** | — | 5.4 GiB | 15 GiB |
 | Gemma 4 E2B Q4\_K\_M + vision + MTP, q8\_0 KV | 3.0 GB + 940 MB + 94 MB | **~85–95 tok/s** | — | 4.4 GiB | 8 GiB |
 | Qwen4 35B-A3B IQ3\_S, 128K q8\_0 KV, cache 1024 | 17,0 GiB + 10,7 GiB engram | **~32 tok/s** | ~590 t/s | 5.2 GiB | ~20 GiB |
 
 Key findings:
-- **BATCH=3072, UBATCH=1536** is optimal (Qwen3.6) — +88% prefill, −35% total time over baseline
+- **Qwen4 uses BATCH=1024, UBATCH=512** — larger batches shrink compute headroom on 6 GB (`moe-cache-mib ≥ 1536` OOMs at 128K/q8_0)
 - **UBATCH must ≈ BATCH** — 1024/256 was 39% _slower_ than baseline
 - **MTP n_max=1 is optimal** — +10% vs MTP off; each extra draft token triggers CPU-side MoE overhead
 - Generation speed is memory-bandwidth-bound, unaffected by batch size
