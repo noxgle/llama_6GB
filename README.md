@@ -22,7 +22,7 @@ Three production models run in parallel on separate RTX A2000 machines, serving 
 - [CI/CD](#cicd)
 - [Performance](#performance)
 - [Troubleshooting](#troubleshooting)
-- [Known Issues — TODO](#known-issues--todo)
+- [Known issues](#known-issues)
 - [License](#license)
 
 ---
@@ -30,9 +30,10 @@ Three production models run in parallel on separate RTX A2000 machines, serving 
 ## Features
 
 - OpenAI-compatible chat completions API (`/v1/chat/completions`)
-- MTP (Multi-Token Prediction) speculative decoding for ~10–15% throughput gain
-- Multiple model support: Qwen3.6 35B (Q4/Q5), Gemma 4 26B, **Qwen4 35B-A3B IQ3\_S** (6 GB, experts on CPU + engram on disk)
-- Flash Attention, q8_0 KV cache, context up to 160K tokens
+- **Qwen4 35B-A3B IQ3\_S** on a 6 GB card — routed experts in host RAM, engram on disk, 128K context
+- Optional MTP speculative decoding for models that support it (Gemma 4; Qwen4 has the head embedded but it is slower here)
+- Multiple profiles: Qwen4, Gemma 4 26B, Gemma 4 E2B vision, plus specialized coding/abliterated variants
+- Flash Attention, `q8_0` KV cache, 128K context (Qwen4)
 - Prompt cache in system RAM (`--cache-ram`)
 - **Router mode is the default** — one server, models loaded on demand via the `model` field (single-model compose remains a fallback)
 - Gemma 4 E2B vision — multimodal image detection (camera loop ~500 ms/cycle, ~85–95 tok/s)
@@ -50,24 +51,22 @@ Three production models run in parallel on separate RTX A2000 machines, serving 
 | **Container** | Docker + docker-compose |
 | **GPU in Docker** | `nvidia-container-toolkit` |
 | **Registry** | GitHub Container Registry (`ghcr.io/noxgle/llama-server`) |
-| **Models** | HuggingFace GGUF (Qwen3.6, Gemma 4 via Unsloth) |
-| **Quantization** | Q4\_K\_M, Q5\_K\_M, Q8\_K\_XL |
+| **Models** | HuggingFace GGUF: Qwen4 `UD-IQ3_S`, Gemma 4 via Unsloth (retired Qwen3.6 configs in `configs/archive/`) |
+| **Quantization** | IQ3\_S, Q4\_K\_M, Q5\_K\_M, Q8\_K\_XL |
 
 ## Architecture
 
 ```
-Proxmox Host (192.168.200.7)
-├── Dev LXC (38) — compilation, benchmarking
-├── Prod Qwen (20) — Qwen3.6 Q4_K_M (~33 tok/s)
-├── Prod Gemma4 (21) — Gemma4 26B (~27 tok/s)
-└── Prod Q5 (19) — Qwen3.6 Q5_K_M (~30 tok/s)
+Proxmox Host
+├── Dev LXC (.38) — Qwen4 router (default mode), systemd unit, benchmarking
+└── Legacy prod LXCs (.19/.20) — historical Qwen3.6 deployments (see AGENTS.md)
 ```
 
-Each LXC runs a Docker container with:
+Each deployment runs a Docker container with:
 - `restart: unless-stopped` — auto-recovery
-- GPU via `deploy.resources.reservations.devices` (not `--gpus all`)
-- HuggingFace cache volume for model weights
-- `llama-gpu-watchdog.timer` (systemd) — detects CPU fallback, self-heals
+- GPU via `deploy.resources.reservations.devices` (compose) or `--runtime=nvidia` (router wrapper), **never `--gpus all`**
+- model weights bind-mounted at `/models` (router) or in the HF cache volume (compose fallback)
+- optional `llama-gpu-watchdog.timer` — detects CPU fallback, self-heals
 
 Host pre-requisites: NVIDIA drivers, GPU passthrough (for Proxmox LXC), kernel modules auto-load.
 
@@ -122,7 +121,7 @@ docker pull ghcr.io/noxgle/llama-server:qwen4-b13186-v1
 curl http://<server-ip>:8089/health
 curl http://<server-ip>:8089/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"messages":[{"role":"user","content":"Hello!"}],"model":"qwen3.6","max_tokens":200}' | jq .
+  -d '{"messages":[{"role":"user","content":"Hello!"}],"model":"qwen4-iq3s","max_tokens":200,"reasoning_effort":"off"}' | jq .
 ```
 
 ---
@@ -245,7 +244,18 @@ Three rounds on `.38` (RTX A2000 6 GB), identical prompts through the router:
 - **Kodowanie (3 funkcje, automatyczne testy):** 3/3 PASS dla obu. **Polski:** remis. **Needle 32K/64K:** oba poprawne; Qwen3.6 miał szybszy prefill (939/744 vs 610/594 tok/s) — jego jedyny wyraźny margines.
 - **Trudne pytania z myśleniem:** Qwen4 dotarł do czystej odpowiedzi w 3/6, Qwen3.6 w 2/6 (w pozostałych cały budżet poszedł na `reasoning_content`, więc klient nie dostawał odpowiedzi).
 
-Qwen3.6 wymagał też nieoczywistego `chat_template_kwargs: {"enable_thinking": false}` (sam `reasoning: false` nie wystarczał) oraz osobnego image'u i wag. Waga przewag Qwen4 (opóźnienie, dostępność odpowiedzi, utrzymanie) przeważyła: presety `qwen-q4`/`qwen-q5` usunięto, ich configi przeniesiono do `configs/archive/`. Specjalistyczne warianty (abliterated, Tiel, Cyber-Tiel) pozostają.
+Qwen3.6 wymagał też nieoczywistego `chat_template_kwargs: {"enable_thinking": false}` (sam `reasoning: false` nie wystarczał) oraz osobnego image'u i wag. Jedynym jego wyraźnym marginesem był szybszy prefill; kosztem były dłuższe odpowiedzi, gorsza dostępność odpowiedzi w trudnych zadaniach i dodatkowy zestaw wag/image'u do utrzymania.
+
+**Co dokładnie usunięto (2026-12-13/14):**
+
+- presety `qwen-q4` i `qwen-q5` z [`configs/router.ini`](configs/router.ini) — router ma teraz tylko `qwen4-iq3s`,
+- `configs/qwen3.6-35ba3b-mtp-unsloth.env` i `configs/qwen3.6-35ba3b-mtp-unsloth-q5.env` → `configs/archive/`,
+- profile `qwen` i `qwen-q5` z `install-llama.sh` oraz `llama.sh` (provisioning i CLI),
+- 22,6 GB wag Qwen3.6 z dev `.38` (zwolniło ~21 GB dysku).
+
+**Co zostało:** specjalistyczne warianty oparte na tej samej architekturze, ale innych modelach — `qwen3.6-35ba3b-abliterated-mtp-q5k.env`, `-q6k.env`, `tiel-coder-35b-a3b-mtp-q5k-xl.env`, `cyber-tiel-coder-35b-mtp-q5-k-xl.env`. Nie są to zwykłe Qwen3.6 i mają odrębne zastosowania (coding, model bez cenzury).
+
+Surowe wyniki trzech rund A/B: `/tmp/ab-qwen4-vs-qwen36.json`, `/tmp/ab-round2.json`, `/tmp/ab-hard2.json` na `.38`; szczegóły w [`AGENTS.md`](AGENTS.md).
 
 ### Router mode (default)
 
@@ -371,7 +381,7 @@ Target server: `root@192.168.200.38:/opt/llama`.
 # Quick throughput probe
 curl -s http://localhost:8089/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"messages":[{"role":"user","content":"Write ~500 chars."}],"model":"qwen3.6","max_tokens":500}' \
+  -d '{"messages":[{"role":"user","content":"Write ~500 chars."}],"model":"qwen4-iq3s","max_tokens":500,"reasoning_effort":"off"}' \
   | jq '.timings.predicted_per_second'
 ```
 
@@ -393,14 +403,15 @@ systemctl daemon-reload && systemctl enable --now llama-gpu-watchdog.timer
 ```
 ├── .github/workflows/build.yml   CI/CD build workflow
 ├── configs/                       Model config profiles (*.env)
-│   ├── qwen3.6-35ba3b-mtp-unsloth.env      (default)
-│   ├── qwen3.6-35ba3b-mtp-unsloth-q5.env   (Q5 variant)
 │   ├── qwen4-35b-a3b-iq3s-6gb.env          (Qwen4 35B-A3B, 6 GB)
 │   ├── gemma4-26b-q4-k-m-mtp.env            (Gemma4)
 │   ├── gemma4-e2b-q4-k-m-mtp.env            (Gemma 4 E2B vision + MTP)
 │   ├── gemma4-e2b-q4-k-m-mtp-fast-v2.env    (Gemma 4 E2B fast camera loop)
 │   ├── gemma4-26b-q8_0-mtp.env              (deprecated)
-│   ├── router.ini                          (default router presets — all models)
+│   ├── qwen3.6-*-abliterated-*.env          (specialized variants)
+│   ├── tiel-coder-*.env / cyber-tiel-coder-*.env  (coding variants)
+│   ├── archive/                             (retired Qwen3.6 Q4/Q5, 2026-12-13)
+│   ├── router.ini                          (default router preset — Qwen4 only)
 │   ├── router-preset.ini                   (legacy router presets)
 │   └── router.env                          (legacy router config)
 ├── deploy/
@@ -420,8 +431,7 @@ systemctl daemon-reload && systemctl enable --now llama-gpu-watchdog.timer
 ├── llama.sh                       docker run wrapper
 ├── sync.sh                        Remote sync tool
 ├── server_check.sh                Quick server diagnostic
-├── AGENTS.md                      Operational reference (gotchas, configs)
-└── TODO.md                        Testing roadmap
+└── AGENTS.md                      Operational reference (gotchas, configs)
 ```
 
 ---
@@ -436,7 +446,7 @@ Build workflow: `.github/workflows/build.yml`
 | Tag `b*` or `stable-b<version>-v*` | `ghcr.io/noxgle/llama-server:<tag>` |
 | Tag `qwen4-b<version>-v*` | `ghcr.io/noxgle/llama-server:qwen4-b<version>-v*` (b13186 + sm\_86) |
 
-- Source: `ggml-org/llama.cpp.git` (stable default `b10665`, override with `LLAMA_REF`)
+- Source: `ggml-org/llama.cpp.git` (`docker-compose.yml` / `llama.sh` default ref `b12167`; CI overrides with `LLAMA_REF` from tag or `workflow_dispatch`)
 - Build flag: `-DGGML_CUDA_NCCL=OFF` (single GPU, no libnccl)
 - `GGML_CUDA_ARCH` build-arg (optional): empty for legacy images, `86` for the Qwen4 tag (RTX A2000 / sm\_86). Can also be set via `workflow_dispatch.cuda_arch`.
 - **`GGML_NATIVE`:** CI builds use `GGML_NATIVE=OFF` (universal binary). For host-optimized performance, run `install-llama.sh <profile> --build-local` — this sets `GGML_NATIVE=ON` (`-march=native`), measured **+18% tok/s** on Ryzen 5600X.
@@ -478,7 +488,7 @@ The `--gpus all` flag (used by `llama.sh`) does not fully initialize the GPU run
 
 ### HF download bug (`get_hf_plan`)
 
-The `UD-*` refs were removed by unsloth on 2026-08 (repo re-uploaded as Dynamic 2.0, `main` only). Pin by commit SHA (e.g. Qwen `:5bc3e23`). Old naming `Qwen3.6-35B-A3B-MTP-UD-Q4_K_M.gguf` is gone; new is `Qwen3.6-35B-A3B-UD-Q4_K_M.gguf`. Root-level files still download fine via pinned SHA; subdirectory files (e.g., `MTP/`) fail. Workaround: local symlinks with `MODEL_FLAG=-m` / `DRAFT_FLAG=-md`.
+Unsloth re-uploaded its GGUF repos as „Dynamic 2.0" (2026-08): the `UD-*` refs disappeared, so **pin by commit SHA**. The HF downloader (`get_hf_plan`) does not recurse into subdirectories (e.g. `MTP/`) — use local files with `MODEL_FLAG=-m` / `DRAFT_FLAG=-md`. `install-llama.sh qwen4` downloads both Qwen4 shards directly from a pinned revision into `models/qwen4/`, so Qwen4 is unaffected; the issue mainly hits Gemma 4 MTP draft heads.
 
 ### Symlinks must use container paths
 
@@ -494,7 +504,7 @@ kill -9 <PID>           # Free VRAM
 
 ### Empty Qwen response
 
-Qwen uses internal reasoning tokens. Set `"reasoning": false` in the request or `max_tokens >= 1024`.
+Qwen4: use top-level `"reasoning_effort": "off"` (or `"low"`) in the request — putting `reasoning_effort` inside `chat_template_kwargs` returns HTTP 500 (`Conflicting thinking settings`). The archived Qwen3.6 configs additionally needed `chat_template_kwargs: {"enable_thinking": false}`: plain `"reasoning": false` was not enough and made the model spend its whole token budget on visible thinking. Always leave enough `max_tokens` for the final answer.
 
 ### Qwen4: `no kernel image is available for execution on the device`
 
@@ -508,17 +518,16 @@ At `CTX=131072` with `q8_0` KV, `moe-cache-mib=2048` fails at load (466 MiB comp
 
 ---
 
-## Known Issues — TODO
+## Known issues
 
-| Issue | Status |
+| Issue | Status / workaround |
 |---|---|
-| **Router VRAM leak** on model switch (6 GB card) | Known, needs `docker restart` |
-| **Cache-reuse** ineffective for MTP/SWA contexts | Harmless, flag ignored |
-| **Gemma4 Q8\_K\_XL** RAM-constrained (~27/30 GB) | Deprecated, use Q4 |
-| **MTP n_max tuning** on new builds | Needs re-verification (see `TODO.md`) |
-| **TurboQuant fork** evaluation | Experimental, not CI-tracked |
+| **One model at a time on 6 GB** | Router uses `--models-max 1`; switching presets can leak VRAM — `docker restart llama-router` if needed. |
+| **Qwen4 OOM at 128K with `moe-cache-mib ≥ 1536`** | Keep `1024` (~5304 MiB VRAM). `2048` fails at load, `1536` OOMs on long prefills. `3072` is valid only with 16K/`q4_0`. |
+| **sm\_86 requirement** | The normal CI image has sm\_89/sm\_120 kernels; Qwen4 needs `ghcr.io/noxgle/llama-server:qwen4-b13186-v1` (`GGML_CUDA_ARCH=86`). |
+| **Gemma4 Q8\_K\_XL** | RAM-constrained (~27/30 GB) — deprecated, use Q4. |
 
-See [`TODO.md`](TODO.md) for the full testing roadmap.
+Details and historical notes live in [`AGENTS.md`](AGENTS.md).
 
 ---
 
