@@ -59,7 +59,7 @@ Three production models run in parallel on separate RTX A2000 machines, serving 
 ```
 Proxmox Host
 ├── Dev LXC (.38) — Qwen4 router (default mode), systemd unit, benchmarking
-└── Legacy prod LXCs (.19/.20) — historical Qwen3.6 deployments (see AGENTS.md)
+└── Legacy prod LXC (.19) — historical Qwen3.6 Q5 / Tiel-Coder workloads (see AGENTS.md)
 ```
 
 Each deployment runs a Docker container with:
