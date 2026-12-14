@@ -59,7 +59,7 @@ This file is a critical provisioning script shared across all deployments. Chang
 
 Three-round A/B on dev `.38` (RTX A2000 6 GB), identical prompts through the router. Raw JSON: `/tmp/ab-qwen4-vs-qwen36.json`, `/tmp/ab-round2.json`, `/tmp/ab-hard.json`, `/tmp/ab-hard2.json`.
 
-- **Round 1 (10 knowledge tasks, thinking off correctly):** merytoryczny remis; Qwen4 14,9 s / 506 tokenów na zadanie, 9/10 `finish=stop`; Qwen3.6 23,8 s / 605 tokenów, 8/10 `finish=stop`.
+- **Round 1 (10 knowledge tasks, thinking off correctly):** correctness was a tie; Qwen4 14.9 s / 506 tokens per task, 9/10 `finish=stop`; Qwen3.6 23.8 s / 605 tokens, 8/10 `finish=stop`.
 - **Round 2:** coding 3/3 PASS both; Polish tie; needle 32K/64K both correct (Qwen3.6 prefill 939/744 vs Qwen4 610/594 tok/s — its only clear margin); thinking on hard task: Qwen4 clean 585-token answer, Qwen3.6 leaked thinking into `content` and hit the limit.
 - **Round 3 (6 hard questions, thinking on, 3072 tokens):** Qwen4 delivered a final `content` answer in 3/6 (math proof, knights, Monty Hall), Qwen3.6 in 2/6 (math proof, Rayleigh scattering). Several Qwen3.6 responses put everything into `reasoning_content`, so clients saw no answer.
 - **Config gotchas:** Qwen3.6 needs `chat_template_kwargs: {"enable_thinking": false}` — plain `reasoning: false` is NOT enough. Qwen4 needs top-level `reasoning_effort: "off"`; putting it in `chat_template_kwargs` returns HTTP 500 (`Conflicting thinking settings`).

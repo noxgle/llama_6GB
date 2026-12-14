@@ -240,22 +240,22 @@ Needle retrieval at 13K / 38K / 92,5K tokens all returned the correct value. Wit
 
 Three rounds on `.38` (RTX A2000 6 GB), identical prompts through the router:
 
-- **10-task knowledge suite:** merytoryczny remis, ale Qwen4 potrzebował śr. 14,9 s i 506 tokenów na zadanie vs 23,8 s / 605 tokenów u Qwen3.6 (`finish=stop` 9/10 vs 8/10).
-- **Kodowanie (3 funkcje, automatyczne testy):** 3/3 PASS dla obu. **Polski:** remis. **Needle 32K/64K:** oba poprawne; Qwen3.6 miał szybszy prefill (939/744 vs 610/594 tok/s) — jego jedyny wyraźny margines.
-- **Trudne pytania z myśleniem:** Qwen4 dotarł do czystej odpowiedzi w 3/6, Qwen3.6 w 2/6 (w pozostałych cały budżet poszedł na `reasoning_content`, więc klient nie dostawał odpowiedzi).
+- **10-task knowledge suite:** correctness was a tie, but Qwen4 averaged 14.9 s and 506 tokens per task vs 23.8 s / 605 tokens for Qwen3.6 (`finish=stop` 9/10 vs 8/10).
+- **Coding (3 functions, automatically executed tests):** 3/3 PASS for both. **Polish language:** tie. **32K/64K needle:** both correct; Qwen3.6 had faster prefill (939/744 vs 610/594 tok/s) — its only clear margin.
+- **Hard questions with thinking enabled:** Qwen4 produced a clean final answer in 3/6 cases, Qwen3.6 in 2/6 (in the rest, the whole budget went to `reasoning_content`, so the client never saw an answer).
 
-Qwen3.6 wymagał też nieoczywistego `chat_template_kwargs: {"enable_thinking": false}` (sam `reasoning: false` nie wystarczał) oraz osobnego image'u i wag. Jedynym jego wyraźnym marginesem był szybszy prefill; kosztem były dłuższe odpowiedzi, gorsza dostępność odpowiedzi w trudnych zadaniach i dodatkowy zestaw wag/image'u do utrzymania.
+Qwen3.6 also required the non-obvious `chat_template_kwargs: {"enable_thinking": false}` (`"reasoning": false` alone was not enough), plus a separate image and weight set. Its only real advantage was prefill speed; the cost was longer answers, less reliable answer delivery on hard tasks, and an extra image/weight set to maintain.
 
-**Co dokładnie usunięto (2026-12-13/14):**
+**What was removed (2026-12-13/14):**
 
-- presety `qwen-q4` i `qwen-q5` z [`configs/router.ini`](configs/router.ini) — router ma teraz tylko `qwen4-iq3s`,
-- `configs/qwen3.6-35ba3b-mtp-unsloth.env` i `configs/qwen3.6-35ba3b-mtp-unsloth-q5.env` → `configs/archive/`,
-- profile `qwen` i `qwen-q5` z `install-llama.sh` oraz `llama.sh` (provisioning i CLI),
-- 22,6 GB wag Qwen3.6 z dev `.38` (zwolniło ~21 GB dysku).
+- presets `qwen-q4` and `qwen-q5` from [`configs/router.ini`](configs/router.ini) — the router now has only `qwen4-iq3s`,
+- `configs/qwen3.6-35ba3b-mtp-unsloth.env` and `configs/qwen3.6-35ba3b-mtp-unsloth-q5.env` → `configs/archive/`,
+- the `qwen` and `qwen-q5` profiles from `install-llama.sh` and `llama.sh` (provisioning and CLI),
+- 22.6 GB of Qwen3.6 weights from dev `.38` (freed ~21 GB of disk).
 
-**Co zostało:** specjalistyczne warianty oparte na tej samej architekturze, ale innych modelach — `qwen3.6-35ba3b-abliterated-mtp-q5k.env`, `-q6k.env`, `tiel-coder-35b-a3b-mtp-q5k-xl.env`, `cyber-tiel-coder-35b-mtp-q5-k-xl.env`. Nie są to zwykłe Qwen3.6 i mają odrębne zastosowania (coding, model bez cenzury).
+**What stayed:** specialized variants built on the same architecture but with different models — `qwen3.6-35ba3b-abliterated-mtp-q5k.env`, `-q6k.env`, `tiel-coder-35b-a3b-mtp-q5k-xl.env`, `cyber-tiel-coder-35b-mtp-q5-k-xl.env`. These are not plain Qwen3.6 and serve distinct purposes (coding, uncensored model).
 
-Surowe wyniki trzech rund A/B: `/tmp/ab-qwen4-vs-qwen36.json`, `/tmp/ab-round2.json`, `/tmp/ab-hard2.json` na `.38`; szczegóły w [`AGENTS.md`](AGENTS.md).
+Raw results from all three A/B rounds: `/tmp/ab-qwen4-vs-qwen36.json`, `/tmp/ab-round2.json`, `/tmp/ab-hard2.json` on `.38`; details in [`AGENTS.md`](AGENTS.md).
 
 ### Router mode (default)
 
@@ -488,7 +488,7 @@ The `--gpus all` flag (used by `llama.sh`) does not fully initialize the GPU run
 
 ### HF download bug (`get_hf_plan`)
 
-Unsloth re-uploaded its GGUF repos as „Dynamic 2.0" (2026-08): the `UD-*` refs disappeared, so **pin by commit SHA**. The HF downloader (`get_hf_plan`) does not recurse into subdirectories (e.g. `MTP/`) — use local files with `MODEL_FLAG=-m` / `DRAFT_FLAG=-md`. `install-llama.sh qwen4` downloads both Qwen4 shards directly from a pinned revision into `models/qwen4/`, so Qwen4 is unaffected; the issue mainly hits Gemma 4 MTP draft heads.
+Unsloth re-uploaded its GGUF repos as "Dynamic 2.0" (2026-08): the `UD-*` refs disappeared, so **pin by commit SHA**. The HF downloader (`get_hf_plan`) does not recurse into subdirectories (e.g. `MTP/`) — use local files with `MODEL_FLAG=-m` / `DRAFT_FLAG=-md`. `install-llama.sh qwen4` downloads both Qwen4 shards directly from a pinned revision into `models/qwen4/`, so Qwen4 is unaffected; the issue mainly hits Gemma 4 MTP draft heads.
 
 ### Symlinks must use container paths
 
