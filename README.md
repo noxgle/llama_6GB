@@ -13,7 +13,7 @@ Yes — **Qwen4 35B-A3B in `IQ3_S`** (a 35-billion-parameter MoE) runs on a **6 
 | Requirement | Minimum | Works well at |
 |---|---|---|
 | **GPU VRAM** | **6 GB** (RTX A2000 6 GB — measured; 5624 MiB used at 128K `q8_0` KV) | 8–12 GB gives headroom |
-| **Host RAM** | **24 GB** | **30 GB** (measured: ~13 GiB spare) / 40 GB (22,8 GiB spare) |
+| **Host RAM** | **24 GB** | **30 GB** (prod `.19` measured: 12,5 GiB spare at peak) / 40 GB (22,8 GiB spare) |
 | **Disk** | ~28 GB free for the GGUF shards | NVMe — the engram is streamed from disk |
 | CPU / OS | any recent x86-64, Linux + Docker | AVX2 helps the CPU-side experts |
 
@@ -91,8 +91,8 @@ Yes — **Qwen4 35B-A3B in `IQ3_S`** (a 35-billion-parameter MoE) runs on a **6 
 
 ```
 Proxmox Host
-├── Dev LXC (.38) — Qwen4 router (default mode), systemd unit, benchmarking
-└── Legacy prod LXC (.19) — historical Qwen3.6 Q5 / Tiel-Coder workloads (see AGENTS.md)
+├── Prod LXC (.19) — prod-llama-6G: Qwen4 router (active), systemd unit llama-router.service
+└── Dev LXC (.38) — retired 2026-12-15 (powered off); was the benchmarking/tuning box
 ```
 
 Each deployment runs a Docker container with:
@@ -303,6 +303,26 @@ RAM headroom rule for this config:
 | **< ~24 GB** | **do not use `mlock`** — keep `load-mode = mmap`, where the file cache stays reclaimable; you pay ~10% prefill (745–813 tok/s instead of 831–896) and the host cannot be pushed into swap-death |
 
 Check it live with `docker stats --no-stream llama-router`, `grep -E "MemAvailable|Unevictable" /proc/meminfo` and `grep VmLck /proc/$(pgrep -f "llama-server --cache-reuse")/status`.
+
+#### Prod `.19` validation (2026-12-15, `prod-llama-6G`, 30 GB LXC, same preset)
+
+The tuned preset (`ctx 131072`, `q8_0` KV, `-b 3584 -ub 1792`, `moe-cache-mib 1024`, `load-mode mlock`) was copied verbatim to prod `/opt/llama` (`configs/router.ini` md5 `3878fab7…`) and re-measured there. Same image `qwen4-b13186-v1`, same GPU, 4 vCPU pinned to host cores 0,4,8,11 (`cpu.max = max 100000`).
+
+| Metric (prod `.19`, `mlock`) | Measured | Dev `.38` |
+|---|---:|---:|
+| Prefill 6k / 24k / 85k / 120k | 821,4 / **884,9** / 848,8 / 831,6 tok/s | 830,9 / 893,7 / 849,7 / 830,8 |
+| Prefill, `load-mode = mmap` (fallback) | 750,4 / 813,3 / 779,9 / 765,0 tok/s | 745,5 / 813,1 / 780,1 / 764,0 |
+| Decode (256-token window @20k / 65k / 111k / 127k) | **40,8 / 39,3 / 37,5 / 36,9** tok/s | 31,9–33,6 |
+| Decode (512-token window @114,8k) | 37,2 tok/s | — |
+| Peak VRAM | **5624 MiB** | 5624 MiB |
+| `VmLck` / `Unevictable` | 14,78 GiB | 14,78 GiB |
+| `VmRSS` | 16,0–17,5 GiB | 16,33 GiB |
+| `MemAvailable` at peak (lxcfs view, 30 GB host) | **12,5–14,4 GiB** | 22,8 GiB (40 GB host) |
+| Needle retrieval @92k / @125k | correct passphrase, 856,6 / 844,5 tok/s prefill | correct @93k, 867,8 tok/s |
+
+Prod decode is **~15% faster** than the dev box (36,9–40,8 vs 31,9–33,6 tok/s) with identical flags — the prod LXC's 4 vCPUs are pinned to physical cores 0/4/8/11 instead of sharing cores 4 and 5 with neighbour VMs. Prefill matches dev within ±1%.
+
+The 30 GB caveat on `mlock` was measured, not assumed: `/proc/meminfo` inside the LXC is an **lxcfs** view (`MemTotal: 31457280 kB`), and the 14,78 GiB pin is paid on the host. The container cgroup holds only **7,2 GiB of anon** — the rest of the RSS is the engram **page cache (30 GiB `file`)**, which is reclaimable, so there is no swap device on this host and `memory.events` shows `max/oom = 0`. Headroom ≈12,5 GiB matches the "~30 GB: works, but tight" row above. **`-ub 1920` was screened here and rejected**: the model log projects `needs on CUDA0: 6498–6632 MiB` vs 5692 MiB free (short by ~1,3 GiB) and peak stays 5616 MiB for +0,4% prefill — inside noise, so prod keeps `-ub 1792`.
 
 Needle retrieval at 13K / 38K / 92,5K tokens all returned the correct value (re-verified at 93k after the tuning: prompt 93 072 tok @ 867,8 tok/s, answer correct). With `moe-cache-mib=2048` the model does not even load at 128K/q8_0 (466 MiB compute buffer allocation fails); `1536` loads but OOMs during a long prefill. `3072` is only valid for the 16K/`q4_0` configuration.
 
@@ -535,7 +555,7 @@ Build workflow: `.github/workflows/build.yml`
 |---|---|---|---:|---:|---:|
 | Gemma4 Q4\_K\_M + MTP draft, q4\_0 KV | ~17 GB + 462 MB | **~27 tok/s** | — | 5.4 GiB | 15 GiB |
 | Gemma 4 E2B Q4\_K\_M + vision + MTP, q8\_0 KV | 3.0 GB + 940 MB + 94 MB | **~85–95 tok/s** | — | 4.4 GiB | 8 GiB |
-| Qwen4 35B-A3B IQ3\_S, 128K q8\_0 KV, cache 1024 | 17,0 GiB + 10,7 GiB engram | **~32 tok/s** | ~830–900 t/s | 5.5 GiB | ~24 GiB |
+| Qwen4 35B-A3B IQ3\_S, 128K q8\_0 KV, cache 1024 | 17,0 GiB + 10,7 GiB engram | **36,9–40,8 tok/s** | 821–885 t/s | 5,62 GiB | 15,65 GiB cgroup / 12,5 GiB spare |
 
 Key findings:
 - **Prefill lever is `UBATCH`** (2026-12-15 re-tune): `-ub 512 → 1792` (with `-b 2 × -ub`) took prefill from ~380 to ~830–900 tok/s at 128K/q8_0, peak VRAM 5284 → 5624 MiB. `-ub 2048` OOMs. The old "larger batches shrink compute headroom" note was true only for `moe-cache-mib ≥ 1536`, not for batch size itself
@@ -546,6 +566,16 @@ Key findings:
 - Numbers above are from CI builds (`GGML_NATIVE=OFF`). Local builds with `--build-local` (`GGML_NATIVE=ON`) achieve **~33.9 tok/s** (+18%) on the same hardware.
 
 > **Full benchmark data:** `benchmark/benchmark-batch.sh`, `benchmark/benchmark-knowledge.sh`, and `benchmark/benchmark-knowledge-compare.md`.
+>
+> **Release gates (run these before trusting a config change):**
+> ```bash
+> HOST=root@192.168.200.19 MODEL=qwen4-iq3s python3 benchmark/benchmark-prod-gates.sh
+> # CONTEXTS=20000,65000,110000,126000 NEEDLES=92000,125000 GEN_TOKENS=256 python3 benchmark/benchmark-prod-gates.sh
+> ```
+> Prefill/decode windows at 20k–126k plus needle retrieval at 92k/125k, with VRAM, `MemAvailable`,
+> `Unevictable` and `VmLck` printed at every stage. Exit 0 = prefill ≥350 t/s, decode ≥30 t/s and both
+> needles correct. Last run on prod `.19` (2026-12-15): **ALL GATES PASS** — prefill 827,9–903,1 t/s,
+> decode 37,0–41,9 t/s, 5644 MiB VRAM, 12,4–12,9 GiB `MemAvailable`.
 
 ---
 
@@ -585,7 +615,11 @@ The normal image is built with sm\_89/sm\_120 CUDA kernels and cannot run on an 
 
 ### Qwen4: `mlock` pins ~15 GiB of host RAM
 
-`load-mode = mlock` is what buys the extra ~10% prefill, and it is paid entirely in host RAM: `VmLck`/`Unevictable` measured at **14,78 GiB** on the active `qwen4-iq3s` preset, with `MemAvailable` dropping from ~38,9 GiB (`mmap`) to ~22,8 GiB at peak load. On a 40 GB box that is safe; on anything under ~24 GB it is not. Before enabling `mlock` on another host, read the [Host RAM budget](#host-ram-budget-of-the-active-config-measured-2026-12-15-dev-38-40-gb-host) table — if the box cannot keep a few GiB spare after the pin, set `load-mode = mmap` in `configs/router.ini` and accept 745–813 tok/s instead.
+`load-mode = mlock` is what buys the extra ~10% prefill, and it is paid entirely in host RAM: `VmLck`/`Unevictable` measured at **14,78 GiB** on the active `qwen4-iq3s` preset, with `MemAvailable` dropping from ~38,9 GiB (`mmap`) to ~22,8 GiB at peak load on the 40 GB dev box. On prod `.19` (30 GB LXC) the same preset pins the same 14,78 GiB and leaves **12,5–14,4 GiB** available with `memory.events` all zero and no swap device — safe but tight; on anything under ~24 GB it is not.
+
+In an LXC with **lxcfs**, `/proc/meminfo` is a container view: `MemTotal` equals the LXC limit, `Unevictable` shows the pin, but the host's real pressure is only visible in the container cgroup — `grep -E "^anon|^file" /sys/fs/cgroup/memory.stat`. Most of the `llama-server` RSS is the engram **page cache** (`file`), which the kernel reclaims under pressure; only `anon` + the pinned pages are hard cost. Compare `grep VmLck /proc/<pid>/status` with `docker stats` before deciding.
+
+Before enabling `mlock` on another host, read the [Host RAM budget](#host-ram-budget-of-the-active-config-measured-2026-12-15-dev-38-40-gb-host) table — if the box cannot keep a few GiB spare after the pin, set `load-mode = mmap` in `configs/router.ini` and accept 745–813 tok/s instead (measured on prod `.19`: 750–813 tok/s).
 
 ### Qwen4: OOM at 128K context
 
