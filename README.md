@@ -8,7 +8,7 @@ Three production models run in parallel on separate RTX A2000 machines, serving 
 
 ## 🖥️ Can I run Qwen4 35B-A3B on my machine?
 
-Yes — this is a **35B MoE model on a 6 GB card**. It works on ordinary, cheap hardware because the routed experts are kept in host RAM and the engram shard on disk; the GPU only holds the attention/shared weights plus a 1 GB hot-expert cache.
+Yes — **Qwen4 35B-A3B in `IQ3_S`** (a 35-billion-parameter MoE) runs on a **6 GB card**. It works on ordinary, cheap hardware because the routed experts are kept in host RAM and the engram shard on disk; the GPU only holds the attention/shared weights plus a 1 GB hot-expert cache. The figures below are for the `IQ3_S` GGUF at `n_ctx=131072` with `q8_0` KV; the `Q4_K_XL` variant needs more host RAM.
 
 | Requirement | Minimum | Works well at |
 |---|---|---|
