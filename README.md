@@ -6,6 +6,25 @@ Docker-based deployment of an OpenAI-compatible LLM API server powered by [llama
 
 Three production models run in parallel on separate RTX A2000 machines, serving ~27–33 tok/s each — fully private, fully local.
 
+> ### 🏆 Record: Qwen4 35B-A3B on a 6 GB card (2026-12-15)
+>
+> A **35-billion-parameter MoE model** running on an **RTX A2000 6 GB** at **128K context with `q8_0` KV cache**:
+>
+> | Metric | Measured | Before |
+> |---|---:|---:|
+> | **Prefill** | **831–896 tok/s** | 376–394 tok/s |
+> | **Decode** | **31,9–33,6 tok/s** | 30,7 tok/s |
+> | Context | 131 072 tokens (`q8_0` KV) | unchanged |
+> | VRAM | 5624 MiB peak | 5284 MiB |
+>
+> **+118% prefill** with no change to quantization, context size or KV format. Routed experts live in host RAM, the engram shard on disk, and a 1 GB hot-expert cache in VRAM.
+>
+> How it was achieved — two levers, nothing exotic:
+> 1. **`-ub 512 → 1792`** (with `-b = 2 × -ub`). The cost of streaming the CPU-side experts is roughly constant per batch, so a larger physical batch amortizes it. `-ub 2048` is the ceiling: CUDA OOM.
+> 2. **`load-mode = mmap → mlock`** — pin the model in host RAM instead of paging it off disk. ~10% on top, **zero VRAM cost**, host still keeps 22–24 GB available of 40 GB, swap ~0.
+>
+> Decode stayed memory-bandwidth-bound throughout (30,7 → 32–33,6 tok/s), so `moe-cache-mib=1024` was left untouched. Needle-in-a-haystack retrieval re-verified at **93 072 tokens** (867,8 tok/s, correct answer). Full measurement matrix: [Qwen4 35B-A3B on 6 GB](#qwen4-35b-a3b-on-6-gb).
+
 ---
 
 ## Table of Contents
@@ -30,7 +49,7 @@ Three production models run in parallel on separate RTX A2000 machines, serving 
 ## Features
 
 - OpenAI-compatible chat completions API (`/v1/chat/completions`)
-- **Qwen4 35B-A3B IQ3\_S** on a 6 GB card — routed experts in host RAM, engram on disk, 128K context
+- **Qwen4 35B-A3B IQ3\_S** on a 6 GB card — routed experts in host RAM, engram on disk, 128K context, **831–896 tok/s prefill**
 - Optional MTP speculative decoding for models that support it (Gemma 4; Qwen4 has the head embedded but it is slower here)
 - Multiple profiles: Qwen4, Gemma 4 26B, Gemma 4 E2B vision, plus specialized coding/abliterated variants
 - Flash Attention, `q8_0` KV cache, 128K context (Qwen4)
