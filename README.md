@@ -6,6 +6,19 @@ Docker-based deployment of an OpenAI-compatible LLM API server powered by [llama
 
 Three production models run in parallel on separate RTX A2000 machines, serving ~27–33 tok/s each — fully private, fully local.
 
+## 🖥️ Can I run Qwen4 35B-A3B on my machine?
+
+Yes — this is a **35B MoE model on a 6 GB card**. It works on ordinary, cheap hardware because the routed experts are kept in host RAM and the engram shard on disk; the GPU only holds the attention/shared weights plus a 1 GB hot-expert cache.
+
+| Requirement | Minimum | Works well at |
+|---|---|---|
+| **GPU VRAM** | **6 GB** (RTX A2000 6 GB — measured; 5624 MiB used at 128K `q8_0` KV) | 8–12 GB gives headroom |
+| **Host RAM** | **24 GB** | **30 GB** (measured: ~13 GiB spare) / 40 GB (22,8 GiB spare) |
+| **Disk** | ~28 GB free for the GGUF shards | NVMe — the engram is streamed from disk |
+| CPU / OS | any recent x86-64, Linux + Docker | AVX2 helps the CPU-side experts |
+
+**At 24 GB host RAM, keep `load-mode = mmap`** in `configs/router.ini` — `mlock` pins ~15 GiB of RAM permanently and is only safe from ~30 GB up. `mmap` costs ~10% prefill (745–813 instead of 831–896 tok/s) but the file cache stays reclaimable, so the host cannot be pushed into swap. Details: [Host RAM budget](#host-ram-budget-of-the-active-config-measured-2026-12-15-dev-38-40-gb-host).
+
 > ### 🏆 Record: Qwen4 35B-A3B on a 6 GB card (2026-12-15)
 >
 > A **35-billion-parameter MoE model** running on an **RTX A2000 6 GB** at **128K context with `q8_0` KV cache**:
@@ -30,6 +43,7 @@ Three production models run in parallel on separate RTX A2000 machines, serving 
 ## Table of Contents
 
 - [Features](#features)
+- [🖥️ Can I run Qwen4 35B-A3B on my machine?](#-can-i-run-qwen4-35b-a3b-on-my-machine)
 - [Technologies](#technologies)
 - [Architecture](#architecture)
 - [Quick Start](#quick-start)
