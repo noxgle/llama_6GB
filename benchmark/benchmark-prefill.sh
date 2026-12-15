@@ -27,6 +27,7 @@ from datetime import datetime
 
 HOST = os.environ.get("HOST", "root@192.168.200.38")
 PORT = int(os.environ.get("PORT", 8089))
+MODEL = os.environ.get("MODEL", "")   # required in router mode, e.g. qwen4-iq3s
 SIZES = [int(x) for x in os.environ.get("SIZES", "6000,24000,85000").split(",")]
 REPS = int(os.environ.get("REPS", "2"))
 TIMEOUT = int(os.environ.get("TIMEOUT", 900))
@@ -125,7 +126,10 @@ def post(path: str, payload: dict, timeout: int) -> dict:
 
 
 def count_tokens(text: str) -> int:
-    data = post("/tokenize", {"content": text, "add_special": False}, 120)
+    payload = {"content": text, "add_special": False}
+    if MODEL:
+        payload["model"] = MODEL
+    data = post("/tokenize", payload, 120)
     return len(data.get("tokens", []))
 
 
@@ -136,7 +140,10 @@ def prefill_once(text: str) -> dict:
         "temperature": 0,
         "cache_prompt": False,
         "stream": False,
+        "reasoning_effort": "off",   # top-level; chat_template_kwargs -> HTTP 500 on Qwen4
     }
+    if MODEL:
+        payload["model"] = MODEL
     t0 = time.time()
     data = post("/v1/chat/completions", payload, TIMEOUT)
     elapsed = time.time() - t0

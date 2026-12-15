@@ -1,0 +1,18 @@
+[
+  {
+    "target_tokens": 24000,
+    "prompt_n": 24017,
+    "prompt_tps": 840.3,
+    "prompt_ms": 28580.8,
+    "predicted_tps": 0.0,
+    "runs": [
+      {
+        "elapsed_s": 29.35,
+        "prompt_n": 24017,
+        "prompt_ms": 28580.8,
+        "prompt_tps": 840.3,
+        "predicted_tps": 0.0
+      }
+    ]
+  }
+]

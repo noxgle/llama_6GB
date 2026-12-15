@@ -136,7 +136,7 @@ curl http://<server-ip>:8089/v1/chat/completions \
 | **Gemma 4 E2B Q4\_K\_M + vision + MTP** | `configs/gemma4-e2b-q4-k-m-mtp.env` | Local GGUF + mmproj + MTP draft | ~95 tok/s | ~4.4 GiB |
 | **Gemma 4 E2B FAST v2** (camera) | `configs/gemma4-e2b-q4-k-m-mtp-fast-v2.env` | Local GGUF + mmproj + MTP draft | ~500 ms/cycle | ~4.4 GiB |
 | **Gemma4 Q8\_K\_XL** (deprecated) | `configs/gemma4-26b-q8_0-mtp.env` | Local GGUF (symlink) + draft head | ~11 tok/s | ~4.0 GiB |
-| **Qwen4 35B-A3B IQ3\_S** (6 GB) | `configs/qwen4-35b-a3b-iq3s-6gb.env` | Local 2-shard GGUF (IQ3\_S) | ~32 tok/s | ~5.2 GiB |
+| **Qwen4 35B-A3B IQ3\_S** (6 GB) | `configs/qwen4-35b-a3b-iq3s-6gb.env` | Local 2-shard GGUF (IQ3\_S) | ~32 tok/s (prefill ~830–900 tok/s) | ~5.5 GiB |
 
 ### Switching models
 
@@ -230,9 +230,25 @@ API model id: `qwen4-35b-a3b-iq3s` (preset `qwen4-35b-a3b-iq3s-6gb`).
 |---|---:|---:|---:|
 | 16K, `q4_0` KV, cache 3072 | 43,3 tok/s | 56 tok/s | 5498 MiB |
 | 16K, `q4_0` KV, cache 256 | 32,4 tok/s | 44 tok/s | 2680 MiB |
-| **128K, `q8_0` KV, cache 1024** | **~32 tok/s** | **~590 tok/s** | **5304 MiB** |
+| 128K, `q8_0` KV, cache 1024, `-b 1024 -ub 512`, `mmap` (baseline) | 30,7 tok/s @91k | 376–394 tok/s | 5284 MiB |
+| **128K, `q8_0` KV, cache 1024, `-b 3584 -ub 1792`, `mlock` (active)** | **31,9–33,6 tok/s @60k–127k** | **831–896 tok/s** | **5624 MiB** |
 
-Needle retrieval at 13K / 38K / 92,5K tokens all returned the correct value. With `moe-cache-mib=2048` the model does not even load at 128K/q8_0 (466 MiB compute buffer allocation fails); `1536` loads but OOMs during a long prefill. `3072` is only valid for the 16K/`q4_0` configuration.
+**Prefill tuning (2026-12-15, dev `.38`, router `qwen4-iq3s`, `cache_prompt: false`, 3 runs):**
+
+| `-ub` / `-b` | load-mode | 6k | 24k | 85k | 120k | peak VRAM |
+|---|---|---:|---:|---:|---:|---:|
+| 512 / 1024 | `mmap` | 375,8 | 394,2 | 383,6 | 379,2 | 5284 MiB |
+| 1024 / 2048 | `mmap` | 594,1 | 614,7 | 595,5 | 583,2 | 5388 MiB |
+| 1536 / 3072 | `mmap` | 749,7 | 767,1 | 728,1 | 712,5 | 5526 MiB |
+| 1792 / 3584 | `mmap` | 745,5 | 813,1 | 780,1 | 764,0 | 5592 MiB |
+| 1920 / 3584 | `mmap` | 751,9 | 819,2 | 783,6 | 767,3 | 5612 MiB |
+| **1792 / 3584** | **`mlock`** | **830,9** | **893,7** | **849,7** | **830,8** | **5624 MiB** |
+| 1792 / 1024 | `mlock` | — | 698,8 | — | — | 5378 MiB |
+| 2048 / 3584 | `mlock` | CUDA OOM — model fails to load | | | | — |
+
+`-ub` is the lever for prefill on this model: the cost of streaming the CPU-pinned experts per batch is roughly constant, so a larger physical batch amortizes it. `mlock` (model pinned in host RAM instead of paged from disk) adds ~10% on top at no VRAM cost — the 40 GB host keeps ~22–24 GB available and swap stays ~0. Decode is essentially unchanged by either lever (30,7 → 31,9–33,6 tok/s), so `moe-cache-mib=1024` is kept untouched. If VRAM ever gets tighter, `-ub 1536 -b 3072` (5516 MiB, ~840 tok/s) is the fallback.
+
+Needle retrieval at 13K / 38K / 92,5K tokens all returned the correct value (re-verified at 93k after the tuning: prompt 93 072 tok @ 867,8 tok/s, answer correct). With `moe-cache-mib=2048` the model does not even load at 128K/q8_0 (466 MiB compute buffer allocation fails); `1536` loads but OOMs during a long prefill. `3072` is only valid for the 16K/`q4_0` configuration.
 
 > The engram shard in `UD-IQ3_S` is **byte-identical** to the one in `UD-Q4_K_XL` (HF LFS OID `419b9385…`, 11 520 258 240 B). On a disk-constrained dev box you can download only shard 1 (18 288 935 008 B, SHA256 `f90fbe8b…`) and symlink shard 2 to the existing Q4_K_XL file. The installer downloads both shards by default.
 
@@ -463,13 +479,14 @@ Build workflow: `.github/workflows/build.yml`
 |---|---|---|---:|---:|---:|
 | Gemma4 Q4\_K\_M + MTP draft, q4\_0 KV | ~17 GB + 462 MB | **~27 tok/s** | — | 5.4 GiB | 15 GiB |
 | Gemma 4 E2B Q4\_K\_M + vision + MTP, q8\_0 KV | 3.0 GB + 940 MB + 94 MB | **~85–95 tok/s** | — | 4.4 GiB | 8 GiB |
-| Qwen4 35B-A3B IQ3\_S, 128K q8\_0 KV, cache 1024 | 17,0 GiB + 10,7 GiB engram | **~32 tok/s** | ~590 t/s | 5.2 GiB | ~20 GiB |
+| Qwen4 35B-A3B IQ3\_S, 128K q8\_0 KV, cache 1024 | 17,0 GiB + 10,7 GiB engram | **~32 tok/s** | ~830–900 t/s | 5.5 GiB | ~24 GiB |
 
 Key findings:
-- **Qwen4 uses BATCH=1024, UBATCH=512** — larger batches shrink compute headroom on 6 GB (`moe-cache-mib ≥ 1536` OOMs at 128K/q8_0)
-- **UBATCH must ≈ BATCH** — 1024/256 was 39% _slower_ than baseline
+- **Prefill lever is `UBATCH`** (2026-12-15 re-tune): `-ub 512 → 1792` (with `-b 2 × -ub`) took prefill from ~380 to ~830–900 tok/s at 128K/q8_0, peak VRAM 5284 → 5624 MiB. `-ub 2048` OOMs. The old "larger batches shrink compute headroom" note was true only for `moe-cache-mib ≥ 1536`, not for batch size itself
+- **UBATCH must ≈ BATCH** — `-ub 1792` left at `BATCH=1024` gave 698,8 tok/s vs 893,7 tok/s at `BATCH=3584`
+- **`LOAD_MODE=mlock` is a free ~10% prefill gain** on a 40 GB host (model pinned in RAM instead of paged from disk); VRAM and decode unchanged, swap ~0
 - **MTP n_max=1 is optimal** — +10% vs MTP off; each extra draft token triggers CPU-side MoE overhead
-- Generation speed is memory-bandwidth-bound, unaffected by batch size
+- Generation speed is memory-bandwidth-bound, essentially unaffected by batch size (30,7 → 32–33,6 tok/s across the whole matrix)
 - Numbers above are from CI builds (`GGML_NATIVE=OFF`). Local builds with `--build-local` (`GGML_NATIVE=ON`) achieve **~33.9 tok/s** (+18%) on the same hardware.
 
 > **Full benchmark data:** `benchmark/benchmark-batch.sh`, `benchmark/benchmark-knowledge.sh`, and `benchmark/benchmark-knowledge-compare.md`.

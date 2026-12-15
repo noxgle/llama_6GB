@@ -58,7 +58,7 @@ curl -s localhost:8089/v1/chat/completions -H 'Content-Type: application/json' \
 ## Qwen4 specifics (6 GB)
 
 - Requires a dedicated image: `ghcr.io/noxgle/llama-server:qwen4-b13186-v1` (b13186, `GGML_CUDA_ARCH=86`). The legacy `:stable-b12167-v1` image has no Qwen4 support; the `llama_16GB` image is sm_120-only (`no kernel image is available` on A2000).
-- Profile `configs/qwen4-35b-a3b-iq3s-6gb.env`: `CTX=131072`, q8_0/q8_0 KV, `mmap` + `lazy-mode`, `OT_VALUE='per_layer_token_embd=CPU,exps=CPU'`, `MOE_CACHE_MIB=1024`, `BATCH=1024`/`UBATCH=512`, MTP off. **Do not raise `moe-cache-mib` to ≥1536 at 128K** (OOM); 3072 is only valid at 16K/q4_0.
+- Profile `configs/qwen4-35b-a3b-iq3s-6gb.env`: `CTX=131072`, q8_0/q8_0 KV, `LOAD_MODE=mlock` + `lazy-mode=on`, `OT_VALUE='per_layer_token_embd=CPU,exps=CPU'`, `MOE_CACHE_MIB=1024`, `BATCH=3584`/`UBATCH=1792`, MTP off. Retuned 2026-12-15 on dev `.38`: prefill 831–896 t/s (was 376–394 at `mmap` `-b 1024 -ub 512`), decode 31,9–33,6 t/s at 60k–127k, peak VRAM 5624 MiB. `-ub 2048` fails with CUDA OOM. **Do not raise `moe-cache-mib` to ≥1536 at 128K** (OOM); 3072 is only valid at 16K/q4_0.
 - Engram shard 2 is byte-identical to the Q4_K_XL engram (HF LFS OID `419b9385…`); on disk-constrained hosts shard 2 may be symlinked, but shard 1 (18 288 935 008 B, SHA256 `f90fbe8b…`) is required.
 - Do **not** add MoE-cache flags to dense models; keep `--fit off` so context is never silently shrunk.
 - Thinking control: Qwen4 uses **top-level** `"reasoning_effort":"off"`; putting it in `chat_template_kwargs` returns HTTP 500.

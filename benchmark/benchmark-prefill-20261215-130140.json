@@ -1,0 +1,19 @@
+[
+  {
+    "target_tokens": 24000,
+    "prompt_n": 0,
+    "prompt_tps": 0,
+    "prompt_ms": 0,
+    "predicted_tps": 0,
+    "runs": [
+      {
+        "error": "{'code': 500, 'message': 'model name=qwen4-iq3s failed to load', 'type': 'server_error'}",
+        "elapsed_s": 89.56
+      },
+      {
+        "error": "{'code': 500, 'message': 'model name=qwen4-iq3s failed to load', 'type': 'server_error'}",
+        "elapsed_s": 89.3
+      }
+    ]
+  }
+]

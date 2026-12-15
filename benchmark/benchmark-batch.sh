@@ -24,6 +24,7 @@ from datetime import datetime
 
 HOST = os.environ.get("HOST", "")
 PORT = int(os.environ.get("PORT", 8089))
+MODEL = os.environ.get("MODEL", "")   # required in router mode, e.g. qwen4-iq3s
 CURL_TIMEOUT = 600  # max seconds per request
 N_RUNS = int(os.environ.get("N_RUNS", "1"))  # probes per config (1 is enough with large prompts)
 
@@ -104,9 +105,9 @@ def run_curl(payload: str) -> str:
         tmp.close()
         
         if HOST:
-            # Need to scp the payload file first, then ssh curl with -d @file
+            # Key-based SSH: plain scp (sshpass with a hardcoded password broke key auth)
             remote_tmp = f"/tmp/benchmark-payload-{os.getpid()}.json"
-            subprocess.run(["sshpass", "-p", "123456", "scp", tmp.name, 
+            subprocess.run(["scp", "-o", "StrictHostKeyChecking=no", tmp.name,
                            f"{HOST}:{remote_tmp}"], capture_output=True, timeout=30)
             # Use single string to avoid SSH argument splitting on header value
             cmd = [
@@ -176,7 +177,10 @@ def main():
         payload = json.dumps({
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.1,
+            "reasoning_effort": "off",   # top-level; chat_template_kwargs -> HTTP 500 on Qwen4
         })
+        if MODEL:
+            payload = json.dumps(json.loads(payload) | {"model": MODEL})
 
         t0 = time.time()
         raw = run_curl(payload)
