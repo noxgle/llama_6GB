@@ -267,6 +267,29 @@ API model id: `qwen4-35b-a3b-iq3s` (preset `qwen4-35b-a3b-iq3s-6gb`).
 
 `-ub` is the lever for prefill on this model: the cost of streaming the CPU-pinned experts per batch is roughly constant, so a larger physical batch amortizes it. `mlock` (model pinned in host RAM instead of paged from disk) adds ~10% on top at no VRAM cost — the 40 GB host keeps ~22–24 GB available and swap stays ~0. Decode is essentially unchanged by either lever (30,7 → 31,9–33,6 tok/s), so `moe-cache-mib=1024` is kept untouched. If VRAM ever gets tighter, `-ub 1536 -b 3072` (5516 MiB, ~840 tok/s) is the fallback.
 
+#### Host RAM budget of the active config (measured 2026-12-15, dev `.38`, 40 GB host)
+
+| What | `mlock` (active) | `mmap` |
+|---|---:|---:|
+| `llama-server` RSS | 16,33 GiB (`VmHWM` 17,97 GiB) | ~1,5 GiB + reclaimable page cache |
+| `docker stats llama-router` | 16,34 GiB = 40,8% of host | ~0,2 GiB |
+| `VmLck` / `Unevictable` | **14,78 GiB — permanently pinned** | 0 |
+| `MemAvailable` at load | 24,6 GiB | 38,9 GiB |
+| `MemAvailable` during prefill 120k + decode 90k | **22,8 GiB** | 37,9 GiB |
+| Swap used | ~0 (42 MiB) | ~0 |
+
+`mlock` costs **≈ 15 GiB of unevictable RAM** — that is the whole price of the +10% prefill, and it is exactly the `VmLck` figure. The model is 17,03 GiB + 10,73 GiB engram on disk, but only ~14,8 GiB becomes resident because `lazy-mode` streams the engram layer by layer.
+
+RAM headroom rule for this config:
+
+| Host RAM | Verdict |
+|---|---|
+| **≥ 40 GB** | comfortable — 22,8 GiB spare even at peak load, swap untouched |
+| **~30 GB** | works, but tight (~13 GiB spare; the pinned 14,8 GiB is not reclaimable) |
+| **< ~24 GB** | **do not use `mlock`** — keep `load-mode = mmap`, where the file cache stays reclaimable; you pay ~10% prefill (745–813 tok/s instead of 831–896) and the host cannot be pushed into swap-death |
+
+Check it live with `docker stats --no-stream llama-router`, `grep -E "MemAvailable|Unevictable" /proc/meminfo` and `grep VmLck /proc/$(pgrep -f "llama-server --cache-reuse")/status`.
+
 Needle retrieval at 13K / 38K / 92,5K tokens all returned the correct value (re-verified at 93k after the tuning: prompt 93 072 tok @ 867,8 tok/s, answer correct). With `moe-cache-mib=2048` the model does not even load at 128K/q8_0 (466 MiB compute buffer allocation fails); `1536` loads but OOMs during a long prefill. `3072` is only valid for the 16K/`q4_0` configuration.
 
 > The engram shard in `UD-IQ3_S` is **byte-identical** to the one in `UD-Q4_K_XL` (HF LFS OID `419b9385…`, 11 520 258 240 B). On a disk-constrained dev box you can download only shard 1 (18 288 935 008 B, SHA256 `f90fbe8b…`) and symlink shard 2 to the existing Q4_K_XL file. The installer downloads both shards by default.
@@ -546,6 +569,10 @@ Qwen4: use top-level `"reasoning_effort": "off"` (or `"low"`) in the request —
 
 The normal image is built with sm\_89/sm\_120 CUDA kernels and cannot run on an RTX A2000 (sm\_86). Use `ghcr.io/noxgle/llama-server:qwen4-b13186-v1` (built with `GGML_CUDA_ARCH=86`) for Qwen4.
 
+### Qwen4: `mlock` pins ~15 GiB of host RAM
+
+`load-mode = mlock` is what buys the extra ~10% prefill, and it is paid entirely in host RAM: `VmLck`/`Unevictable` measured at **14,78 GiB** on the active `qwen4-iq3s` preset, with `MemAvailable` dropping from ~38,9 GiB (`mmap`) to ~22,8 GiB at peak load. On a 40 GB box that is safe; on anything under ~24 GB it is not. Before enabling `mlock` on another host, read the [Host RAM budget](#host-ram-budget-of-the-active-config-measured-2026-12-15-dev-38-40-gb-host) table — if the box cannot keep a few GiB spare after the pin, set `load-mode = mmap` in `configs/router.ini` and accept 745–813 tok/s instead.
+
 ### Qwen4: OOM at 128K context
 
 At `CTX=131072` with `q8_0` KV, `moe-cache-mib=2048` fails at load (466 MiB compute buffer) and `1536` OOMs during long prefills. Keep `1024` (~5304 MiB VRAM). Use `moe-cache-mib=3072` only with 16K/`q4_0`. Both Qwen4 shards must be present; if you use the symlink shortcut, the link target must be named `Qwen4-35B-A3B-UD-IQ3_S-00002-of-00002.gguf` so the split manifest resolves.
@@ -560,6 +587,7 @@ At `CTX=131072` with `q8_0` KV, `moe-cache-mib=2048` fails at load (466 MiB comp
 |---|---|
 | **One model at a time on 6 GB** | Router uses `--models-max 1`; switching presets can leak VRAM — `docker restart llama-router` if needed. |
 | **Qwen4 OOM at 128K with `moe-cache-mib ≥ 1536`** | Keep `1024` (~5304 MiB VRAM). `2048` fails at load, `1536` OOMs on long prefills. `3072` is valid only with 16K/`q4_0`. |
+| **`mlock` pins ~15 GiB host RAM** | `VmLck` 14,78 GiB on the active Qwen4 preset. Safe at ≥40 GB host RAM, tight at 30 GB, **avoid below ~24 GB** — use `load-mode = mmap` there (~10% slower prefill, reclaimable cache). |
 | **sm\_86 requirement** | The normal CI image has sm\_89/sm\_120 kernels; Qwen4 needs `ghcr.io/noxgle/llama-server:qwen4-b13186-v1` (`GGML_CUDA_ARCH=86`). |
 | **Gemma4 Q8\_K\_XL** | RAM-constrained (~27/30 GB) — deprecated, use Q4. |
 
